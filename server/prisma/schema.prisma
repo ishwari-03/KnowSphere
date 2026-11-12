@@ -14,29 +14,33 @@ enum Role {
 }
 
 model Organization {
-  id          String       @id @default(uuid())
+  id          String          @id @default(uuid())
   name        String
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
   users       User[]
   departments Department[]
+  documents   Document[]
+  chunks      DocumentChunk[]
 
   @@map("organizations")
 }
 
 model Department {
-  id             String       @id @default(uuid())
+  id             String          @id @default(uuid())
   name           String
   organizationId String
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   
-  managerId      String?      @unique
-  manager        User?        @relation("DepartmentManager", fields: [managerId], references: [id], onDelete: SetNull)
+  managerId      String?         @unique
+  manager        User?           @relation("DepartmentManager", fields: [managerId], references: [id], onDelete: SetNull)
   
-  members        User[]       @relation("DepartmentMembers")
+  members        User[]          @relation("DepartmentMembers")
+  documents      Document[]
+  chunks         DocumentChunk[]
   
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
 
   @@unique([organizationId, name])
   @@map("departments")
@@ -58,9 +62,92 @@ model User {
   managedDepartment Department?  @relation("DepartmentManager")
 
   mustChangePassword Boolean     @default(true)
+  documents         Document[]
   
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
   @@map("users")
 }
+
+enum DocumentStatus {
+  PROCESSING
+  PUBLISHED
+  FAILED
+  ARCHIVED
+}
+
+enum DocumentCategory {
+  POLICY
+  TECHNICAL
+  OPERATIONS
+  TRAINING
+  FINANCIAL
+  GENERAL
+}
+
+model Document {
+  id              String           @id @default(uuid())
+  title           String
+  description     String?
+  originalName    String
+  storageKey      String
+  mimeType        String
+  fileSize        Int
+  category        DocumentCategory @default(GENERAL)
+  status          DocumentStatus   @default(PUBLISHED)
+
+  organizationId  String
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  departmentId    String?
+  department      Department?      @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  uploaderId      String
+  uploader        User             @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+
+  extractedText   String?          @db.Text
+  extractedPages  Int?
+  processingError String?
+
+  chunkCount      Int?             @default(0)
+  processedAt     DateTime?
+
+  chunks          DocumentChunk[]
+
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([organizationId])
+  @@index([departmentId])
+  @@index([status])
+  @@index([category])
+  @@map("documents")
+}
+
+model DocumentChunk {
+  id             String       @id @default(uuid())
+  documentId     String
+  document       Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  chunkIndex     Int
+  chunkText      String       @db.Text
+  tokenCount     Int?
+  pageNumber     Int?
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  departmentId   String?
+  department     Department?  @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  embedding      Unsupported("vector(768)")?
+
+  createdAt      DateTime     @default(now())
+
+  @@index([documentId])
+  @@index([organizationId])
+  @@index([departmentId])
+  @@map("document_chunks")
+}
+

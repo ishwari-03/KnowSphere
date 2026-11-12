@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { api } from '../lib/api';
 import { AppLayout } from '../components/AppLayout';
+import { DocumentLibrary } from '../components/documents/DocumentLibrary';
+import { AiAssistant } from '../components/AiAssistant';
 import {
   Users,
   Building2,
@@ -828,9 +830,9 @@ export const Home: React.FC = () => {
       </div>
     );
 
-    if (activePage === 'assistant') return <PlaceholderPage title="AI Assistant" desc="Ask questions about your organization's approved knowledge." icon={<Sparkles size={32} />} />;
+    if (activePage === 'assistant') return <AiAssistant />;
     if (activePage === 'knowledge') return <PlaceholderPage title="Knowledge Base" desc="Browse and search all published knowledge across your organization." icon={<BookOpen size={32} />} />;
-    if (activePage === 'documents') return <PlaceholderPage title="Documents" desc="View and manage knowledge documents." icon={<FileText size={32} />} />;
+    if (activePage === 'documents') return <DocumentLibrary />;
     if (activePage === 'reviews') return <PlaceholderPage title="Pending Reviews" desc="Review and approve knowledge submissions from your team." icon={<ClipboardList size={32} />} />;
     if (activePage === 'experts') return <PlaceholderPage title="Expert Directory" desc="Find subject-matter experts across your organization." icon={<Users size={32} />} />;
     if (activePage === 'gaps') return <PlaceholderPage title="Knowledge Gaps" desc="Identified areas where documentation is missing or insufficient." icon={<AlertCircle size={32} />} />;

@@ -13,4 +13,15 @@ export const env = {
   DATABASE_URL: process.env.DATABASE_URL || '',
   JWT_SECRET: jwtSecret,
   NODE_ENV: process.env.NODE_ENV || 'development',
+  GEMINI_API_KEY: process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '',
+  OPENAI_API_KEY: process.env.OPENAI_API_KEY || '',
+  EMBEDDING_MODEL: process.env.EMBEDDING_MODEL || 'text-embedding-004',
+  LLM_MODEL: process.env.LLM_MODEL || 'gemini-1.5-flash',
+  VECTOR_DIMENSION: 768,
+  SIMILARITY_THRESHOLD: parseFloat(process.env.SIMILARITY_THRESHOLD || '0.50'),
+  MAX_RETRIEVAL_CHUNKS: parseInt(process.env.MAX_RETRIEVAL_CHUNKS || '5', 10),
+  SUPABASE_URL: process.env.SUPABASE_URL || '',
+  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || '',
+  SUPABASE_BUCKET: process.env.SUPABASE_BUCKET || 'knowsphere-documents',
 };
+

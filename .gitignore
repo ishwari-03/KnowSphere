@@ -24,3 +24,8 @@ Thumbs.db
 
 # Prisma local artifacts
 .prisma/
+
+# Local file uploads
+uploads/
+server/uploads/
+

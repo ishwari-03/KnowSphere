@@ -10,6 +10,7 @@ interface AppLayoutProps {
   pageSubtitle?: string;
   headerActions?: React.ReactNode;
   onNavigate?: (page: string) => void;
+  fullHeight?: boolean;
 }
 
 export const AppLayout: React.FC<AppLayoutProps> = ({
@@ -19,6 +20,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   pageSubtitle,
   headerActions,
   onNavigate,
+  fullHeight = false,
 }) => {
   const { user } = useAuth();
 
@@ -139,7 +141,10 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         </header>
 
         {/* Page content */}
-        <main className="app-content page-enter">
+        <main
+          className={fullHeight ? '' : 'app-content page-enter'}
+          style={fullHeight ? { flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', backgroundColor: 'var(--bg-page)' } : undefined}
+        >
           {children}
         </main>
       </div>
