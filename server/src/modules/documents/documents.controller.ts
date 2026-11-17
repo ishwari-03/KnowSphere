@@ -72,13 +72,37 @@ export class DocumentsController {
       }
 
       const { chunkSizeWords, chunkOverlapWords, minChunkWords } = req.body || {};
+      const parseOption = (value: unknown, name: string): number | undefined => {
+        if (value === undefined) return undefined;
+        const parsed = typeof value === 'number' ? value : Number(value);
+        if (!Number.isInteger(parsed)) {
+          throw new AppError(`${name} must be an integer.`, 400);
+        }
+        return parsed;
+      };
+      const chunkSize = parseOption(chunkSizeWords, 'chunkSizeWords');
+      const chunkOverlap = parseOption(chunkOverlapWords, 'chunkOverlapWords');
+      const minChunk = parseOption(minChunkWords, 'minChunkWords');
+      const effectiveChunkSize = chunkSize ?? 500;
+      const effectiveChunkOverlap = chunkOverlap ?? 50;
+      const effectiveMinChunk = minChunk ?? 15;
+      if (
+        effectiveChunkSize < 1 ||
+        effectiveChunkSize > 2000 ||
+        effectiveChunkOverlap < 0 ||
+        effectiveChunkOverlap >= effectiveChunkSize ||
+        effectiveMinChunk < 1 ||
+        effectiveMinChunk > effectiveChunkSize
+      ) {
+        throw new AppError('Chunk settings are outside the allowed range.', 400);
+      }
       const summary = await documentProcessorService.processDocument(
         req.user,
         req.params.id,
         {
-          chunkSizeWords: chunkSizeWords ? parseInt(chunkSizeWords, 10) : undefined,
-          chunkOverlapWords: chunkOverlapWords ? parseInt(chunkOverlapWords, 10) : undefined,
-          minChunkWords: minChunkWords ? parseInt(minChunkWords, 10) : undefined,
+          chunkSizeWords: chunkSize,
+          chunkOverlapWords: chunkOverlap,
+          minChunkWords: minChunk,
         }
       );
 

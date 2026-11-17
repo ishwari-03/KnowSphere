@@ -37,6 +37,23 @@ interface UserItem {
   departmentName?: string | null;
 }
 
+interface DashboardAiSource {
+  documentId: string;
+  documentTitle: string;
+  pageNumber?: number | null;
+  startPage?: number | null;
+  endPage?: number | null;
+  chunkIndex: number;
+}
+
+interface DashboardAiAnswer {
+  answer: string;
+  hasSufficientEvidence: boolean;
+  sources: DashboardAiSource[];
+  confidence: string;
+  provider: string;
+}
+
 // ─── Role badge helper ────────────────────────────────────────────────────────
 
 const RoleBadge: React.FC<{ role: string }> = ({ role }) => {
@@ -145,6 +162,28 @@ export const Home: React.FC = () => {
 
   // Member search
   const [memberSearch, setMemberSearch] = useState('');
+  const [assistantQuestion, setAssistantQuestion] = useState('');
+  const [assistantAnswer, setAssistantAnswer] = useState<DashboardAiAnswer | null>(null);
+  const [assistantError, setAssistantError] = useState('');
+  const [assistantLoading, setAssistantLoading] = useState(false);
+
+  const handleAssistantAsk = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const question = assistantQuestion.trim();
+    if (!question || assistantLoading) return;
+
+    setAssistantLoading(true);
+    setAssistantError('');
+    setAssistantAnswer(null);
+    try {
+      const { data } = await api.post<DashboardAiAnswer>('/ai/ask', { question });
+      setAssistantAnswer(data);
+    } catch (error: any) {
+      setAssistantError(error.response?.data?.message || 'Could not get an answer. Please try again.');
+    } finally {
+      setAssistantLoading(false);
+    }
+  };
 
   const fetchData = async () => {
     try {
@@ -577,21 +616,23 @@ export const Home: React.FC = () => {
           Search your organization's approved knowledge base.
         </p>
 
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
+        <form onSubmit={handleAssistantAsk} style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
           <div style={{ flex: 1, position: 'relative' }}>
             <Search size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
             <input
               type="text"
               placeholder="What would you like to know?"
               className="ks-input"
+              value={assistantQuestion}
+              onChange={e => setAssistantQuestion(e.target.value)}
               style={{ paddingLeft: '38px', fontSize: '14px', padding: '10px 14px 10px 38px' }}
             />
           </div>
-          <button className="btn-primary" style={{ padding: '10px 20px' }}>
-            Ask
+          <button className="btn-primary" type="submit" disabled={!assistantQuestion.trim() || assistantLoading} style={{ padding: '10px 20px' }}>
+            {assistantLoading ? 'Asking...' : 'Ask'}
             <ArrowRight size={14} />
           </button>
-        </div>
+        </form>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Try:</span>
@@ -608,6 +649,11 @@ export const Home: React.FC = () => {
                 cursor: 'pointer',
                 transition: 'border-color 150ms ease, background-color 150ms ease',
               }}
+              type="button"
+              onClick={() => {
+               setAssistantQuestion(q);
+               setAssistantError('');
+              }}
               onMouseEnter={e => {
                 (e.currentTarget as HTMLButtonElement).style.borderColor = 'var(--brand)';
                 (e.currentTarget as HTMLButtonElement).style.backgroundColor = 'var(--brand-subtle)';
@@ -623,6 +669,60 @@ export const Home: React.FC = () => {
             </button>
           ))}
         </div>
+
+        {(assistantLoading || assistantError || assistantAnswer) && (
+          <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid var(--border)' }}>
+            {assistantLoading && (
+              <p role="status" style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '13px' }}>
+                Searching your approved knowledge base…
+              </p>
+            )}
+            {assistantError && (
+              <p role="alert" style={{ margin: 0, color: 'var(--error-text)', fontSize: '13px' }}>
+                {assistantError}
+              </p>
+            )}
+            {assistantAnswer && (
+              <div>
+                <p style={{ margin: '0 0 8px', color: 'var(--text-primary)', fontSize: '14px', lineHeight: 1.65, whiteSpace: 'pre-wrap' }}>
+                  {assistantAnswer.answer}
+                </p>
+                {assistantAnswer.sources?.length > 0 && (
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }} aria-label="Answer sources">
+                    {assistantAnswer.sources.map(source => (
+                      <span
+                        key={`${source.documentId}-${source.chunkIndex}`}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '4px 8px',
+                          border: '1px solid var(--border)',
+                          borderRadius: '4px',
+                          color: 'var(--text-secondary)',
+                          background: 'var(--bg-page)',
+                          fontSize: '12px',
+                        }}
+                      >
+                        <FileText size={12} style={{ color: 'var(--brand)' }} />
+                        {source.documentTitle}
+                        {(source.startPage || source.endPage || source.pageNumber) && (
+                          <span>
+                            {source.startPage && source.endPage
+                              ? source.startPage === source.endPage
+                                ? `· p.${source.startPage}`
+                                : `· pp.${source.startPage}-${source.endPage}`
+                              : `· p.${source.pageNumber}`}
+                          </span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>

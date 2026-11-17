@@ -12,6 +12,8 @@ interface Source {
   documentTitle: string;
   category?: string;
   pageNumber?: number | null;
+  startPage?: number | null;
+  endPage?: number | null;
   chunkIndex: number;
   similarity: number;
   excerpt: string;
@@ -89,8 +91,14 @@ const SourceCard: React.FC<{ source: Source; index: number }> = ({ source, index
         <span style={{ flex: 1, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           [{index + 1}] {source.documentTitle}
         </span>
-        {source.pageNumber && (
-          <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>p.{source.pageNumber}</span>
+        {(source.startPage || source.endPage || source.pageNumber) && (
+          <span style={{ color: 'var(--text-muted)', flexShrink: 0 }}>
+            {source.startPage && source.endPage
+              ? source.startPage === source.endPage
+                ? `p.${source.startPage}`
+                : `pp.${source.startPage}-${source.endPage}`
+              : `p.${source.pageNumber}`}
+          </span>
         )}
         <span style={{
           color: pct >= 70 ? '#22c55e' : pct >= 50 ? '#f59e0b' : '#94a3b8',
@@ -139,7 +147,7 @@ const MessageBubble: React.FC<{ message: Message }> = ({ message }) => {
       <div style={{
         width: '32px', height: '32px', borderRadius: '8px', flexShrink: 0,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: isUser ? 'var(--brand)' : 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+        background: 'var(--brand)',
         color: '#fff',
       }}>
         {isUser ? <User size={15} /> : <Sparkles size={15} />}
@@ -156,7 +164,7 @@ const MessageBubble: React.FC<{ message: Message }> = ({ message }) => {
             color: 'var(--text-muted)', fontSize: '13px',
           }}>
             <Loader2 size={14} style={{ animation: 'spin 1s linear infinite' }} />
-            Searching knowledge baseâ€¦
+            Searching knowledge base¦
           </div>
         )}
 
@@ -239,7 +247,7 @@ export const AiAssistant: React.FC = () => {
     {
       id: 'welcome',
       role: 'assistant',
-      text: "Hello! I'm KnowSphere AI. Ask me anything about your organization's documents â€” policies, procedures, technical specs, and more. I'll search your knowledge base and provide grounded answers with source citations.",
+      text: "Hello! I'm KnowSphere AI. Ask me anything about your organization's documents, policies, procedures, technical specs, and more. I'll search your knowledge base and provide grounded answers with source citations.",
       timestamp: new Date(),
     },
   ]);
@@ -331,7 +339,7 @@ export const AiAssistant: React.FC = () => {
         <div style={{
           width: '36px', height: '36px', borderRadius: '10px', flexShrink: 0,
           display: 'flex', alignItems: 'center', justifyContent: 'center',
-          background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+          background: 'var(--brand)',
         }}>
           <Sparkles size={18} color="#fff" />
         </div>
@@ -430,7 +438,7 @@ export const AiAssistant: React.FC = () => {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Ask a question about your documentsâ€¦ (Enter to send)"
+            placeholder="Ask a question about your documents (Enter to send)"
             rows={1}
             style={{
               flex: 1, border: 'none', outline: 'none', resize: 'none',

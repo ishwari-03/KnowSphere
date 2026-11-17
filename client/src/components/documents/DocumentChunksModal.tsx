@@ -272,7 +272,24 @@ export const DocumentChunksModal: React.FC<DocumentChunksModalProps> = ({
                         Chunk #{chunk.chunkIndex + 1}
                       </span>
 
-                      {chunk.pageNumber !== null && chunk.pageNumber !== undefined && (
+                      {chunk.startPage !== null && chunk.startPage !== undefined &&
+                      chunk.endPage !== null && chunk.endPage !== undefined ? (
+                        <span
+                          style={{
+                            fontSize: '11.5px',
+                            fontWeight: 500,
+                            color: 'var(--text-secondary)',
+                            backgroundColor: 'var(--bg-content)',
+                            border: '1px solid var(--border)',
+                            padding: '2px 6px',
+                            borderRadius: '4px',
+                          }}
+                        >
+                          {chunk.startPage === chunk.endPage
+                            ? `Page ${chunk.startPage}`
+                            : `Pages ${chunk.startPage}-${chunk.endPage}`}
+                        </span>
+                      ) : chunk.pageNumber !== null && chunk.pageNumber !== undefined ? (
                         <span
                           style={{
                             fontSize: '11.5px',
@@ -286,7 +303,7 @@ export const DocumentChunksModal: React.FC<DocumentChunksModalProps> = ({
                         >
                           Page {chunk.pageNumber}
                         </span>
-                      )}
+                      ) : null}
 
                       <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
                         {wordCount} words • ~{chunk.tokenCount || Math.round(wordCount * 1.3)} tokens
@@ -356,7 +373,7 @@ export const DocumentChunksModal: React.FC<DocumentChunksModalProps> = ({
           }}
         >
           <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-            Prepared for Gemini embedding generation and pgvector semantic retrieval.
+            Prepared for embedding generation and pgvector semantic retrieval.
           </span>
           <button type="button" className="btn-secondary" onClick={onClose}>
             Close

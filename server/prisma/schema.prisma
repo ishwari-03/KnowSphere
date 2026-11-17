@@ -134,6 +134,9 @@ model DocumentChunk {
   chunkText      String       @db.Text
   tokenCount     Int?
   pageNumber     Int?
+  startPage      Int?
+  endPage        Int?
+  embeddingProvider String?
 
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -148,6 +151,7 @@ model DocumentChunk {
   @@index([documentId])
   @@index([organizationId])
   @@index([departmentId])
+  @@index([embeddingProvider])
   @@map("document_chunks")
 }
 

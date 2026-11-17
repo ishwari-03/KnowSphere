@@ -3,11 +3,15 @@ export interface EmbeddingResult {
   dimension: number;
 }
 
+export type EmbeddingPurpose = 'query' | 'document';
+
 export interface GroundedSourceReference {
   documentId: string;
   documentTitle: string;
   category?: string;
   pageNumber?: number | null;
+  startPage?: number | null;
+  endPage?: number | null;
   chunkIndex: number;
   similarity: number;
   excerpt: string;
@@ -18,12 +22,13 @@ export interface RagAnswerResult {
   hasSufficientEvidence: boolean;
   sources: GroundedSourceReference[];
   confidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'INSUFFICIENT';
-  provider: 'gemini' | 'openai' | 'local-fallback';
+  provider: 'gemini' | 'openai';
 }
 
 export interface AiProvider {
-  name: string;
-  generateEmbedding(text: string): Promise<number[]>;
+  name: 'gemini' | 'openai';
+  embeddingSpaceId: string;
+  generateEmbedding(text: string, purpose: 'query' | 'document'): Promise<number[]>;
   generateAnswer(question: string, contextPassages: GroundedSourceReference[]): Promise<{
     answer: string;
     hasSufficientEvidence: boolean;

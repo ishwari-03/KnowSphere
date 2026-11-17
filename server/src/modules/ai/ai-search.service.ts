@@ -30,14 +30,16 @@ export class AiSearchService {
 
   /**
    * Performs semantic vector similarity search over document chunks.
-   * Falls back to full-text keyword search if pgvector is unavailable.
+   * Falls back to permission-filtered keyword search if vector retrieval is unavailable
+   * or has no hits in the active embedding space.
    */
   async semanticSearch(authUser: AuthUser, options: SearchOptions): Promise<SemanticSearchResult> {
     const limit = Math.min(options.limit ?? this.defaultLimit, 20);
     const threshold = options.threshold ?? this.defaultThreshold;
 
     // Generate query embedding
-    const queryVector = await aiService.generateEmbedding(options.query);
+    const { embedding: queryVector, embeddingSpaceId } =
+      await aiService.generateEmbeddingWithProvider(options.query, 'query');
     const vectorLiteral = `[${queryVector.join(',')}]`;
 
     // Build multi-tenant department filter
@@ -59,8 +61,11 @@ export class AiSearchService {
 
     let results: GroundedSourceReference[] = [];
 
+    let vectorSearchFailed = false;
     try {
       // Try pgvector cosine similarity search
+      const embeddingProviderParamIdx = params.length + 1;
+      params.push(embeddingSpaceId);
       const thresholdParamIdx = params.length + 1;
       params.push(threshold);
       const vectorParamIdx = params.length + 1;
@@ -72,6 +77,8 @@ export class AiSearchService {
           dc."chunkIndex",
           dc."chunkText",
           dc."pageNumber",
+          dc."startPage",
+          dc."endPage",
           dc."tokenCount",
           d.title as "documentTitle",
           d.category,
@@ -80,6 +87,7 @@ export class AiSearchService {
         JOIN documents d ON d.id = dc."documentId"
         WHERE dc."organizationId" = $1
           AND dc.embedding IS NOT NULL
+          AND dc."embeddingProvider" = $${embeddingProviderParamIdx}
           AND d.status = 'PUBLISHED'
           ${departmentFilter}
           AND 1 - (dc.embedding <=> $${vectorParamIdx}::vector) >= $${thresholdParamIdx}
@@ -94,13 +102,21 @@ export class AiSearchService {
         documentTitle: row.documentTitle,
         category: row.category,
         pageNumber: row.pageNumber,
+        startPage: row.startPage,
+        endPage: row.endPage,
         chunkIndex: row.chunkIndex,
         similarity: parseFloat(row.similarity),
         excerpt: row.chunkText,
       }));
     } catch (pgErr: any) {
-      // pgvector not available — fall back to keyword search
-      console.warn('pgvector search unavailable, falling back to keyword search:', pgErr?.message);
+      vectorSearchFailed = true;
+      console.warn('pgvector search unavailable; trying permission-filtered keyword search:', pgErr?.message);
+    }
+
+    if (vectorSearchFailed || results.length === 0) {
+      if (!vectorSearchFailed) {
+        console.info('Vector search found no compatible matches; trying permission-filtered keyword search.');
+      }
       results = await this.keywordFallbackSearch(authUser, options.query, limit, options.departmentId);
     }
 
@@ -108,7 +124,7 @@ export class AiSearchService {
       query: options.query,
       results,
       totalFound: results.length,
-      provider: aiService.getProviderName(),
+      provider: embeddingSpaceId.split(':', 1)[0],
     };
   }
 
@@ -161,6 +177,8 @@ export class AiSearchService {
         dc."chunkIndex",
         dc."chunkText",
         dc."pageNumber",
+        dc."startPage",
+        dc."endPage",
         d.title as "documentTitle",
         d.category,
         0.5 AS similarity
@@ -177,6 +195,8 @@ export class AiSearchService {
       documentTitle: row.documentTitle,
       category: row.category,
       pageNumber: row.pageNumber,
+      startPage: row.startPage,
+      endPage: row.endPage,
       chunkIndex: row.chunkIndex,
       similarity: parseFloat(row.similarity),
       excerpt: row.chunkText,
@@ -212,7 +232,7 @@ export class AiSearchService {
       hasSufficientEvidence,
       sources: searchResults.results,
       confidence,
-      provider: provider as any,
+      provider,
     };
   }
 
@@ -239,12 +259,14 @@ export class AiSearchService {
 
     for (const chunk of chunks) {
       try {
-        const vector = await aiService.generateEmbedding(chunk.chunkText);
+        const { embedding: vector, embeddingSpaceId } =
+          await aiService.generateEmbeddingWithProvider(chunk.chunkText, 'document');
         const vectorLiteral = `[${vector.join(',')}]`;
 
         await db.$executeRawUnsafe(
-          `UPDATE document_chunks SET embedding = $1::vector WHERE id = $2`,
+          `UPDATE document_chunks SET embedding = $1::vector, "embeddingProvider" = $2 WHERE id = $3`,
           vectorLiteral,
+          embeddingSpaceId,
           chunk.id
         );
         embedded++;
@@ -258,17 +280,26 @@ export class AiSearchService {
   }
 
   /**
-   * Generates embeddings for all un-embedded chunks in the organization.
+   * Generates embeddings for unembedded chunks and chunks indexed in an old embedding space.
    */
   async embedAllChunks(
     authUser: AuthUser
   ): Promise<{ success: boolean; embedded: number; skipped: number }> {
+    const currentSpaces = aiService.getEmbeddingSpaceIds();
+    const staleSpaceFilter = currentSpaces.length > 0
+      ? `(embedding IS NULL OR "embeddingProvider" IS NULL OR "embeddingProvider" NOT IN (${currentSpaces
+          .map((_space, index) => `$${index + 2}`)
+          .join(', ')}))`
+      : '(embedding IS NULL OR "embeddingProvider" IS NULL)';
+    const limitParam = currentSpaces.length + 2;
     const chunks: { id: string; chunkText: string }[] = await db.$queryRawUnsafe(
       `SELECT id, "chunkText" FROM document_chunks
-       WHERE "organizationId" = $1 AND embedding IS NULL
+       WHERE "organizationId" = $1 AND ${staleSpaceFilter}
        ORDER BY "createdAt" ASC
-       LIMIT 500`,
-      authUser.organizationId
+       LIMIT $${limitParam}`,
+      authUser.organizationId,
+      ...currentSpaces,
+      500
     );
 
     let embedded = 0;
@@ -276,11 +307,13 @@ export class AiSearchService {
 
     for (const chunk of chunks) {
       try {
-        const vector = await aiService.generateEmbedding(chunk.chunkText);
+        const { embedding: vector, embeddingSpaceId } =
+          await aiService.generateEmbeddingWithProvider(chunk.chunkText, 'document');
         const vectorLiteral = `[${vector.join(',')}]`;
         await db.$executeRawUnsafe(
-          `UPDATE document_chunks SET embedding = $1::vector WHERE id = $2`,
+          `UPDATE document_chunks SET embedding = $1::vector, "embeddingProvider" = $2 WHERE id = $3`,
           vectorLiteral,
+          embeddingSpaceId,
           chunk.id
         );
         embedded++;
@@ -302,15 +335,22 @@ export class AiSearchService {
     });
 
     let embeddedChunks = 0;
+    const currentSpaces = aiService.getEmbeddingSpaceIds();
     try {
-      const rows: any[] = await db.$queryRawUnsafe(
-        `SELECT COUNT(*) as cnt FROM document_chunks
-         WHERE "organizationId" = $1 AND embedding IS NOT NULL`,
-        authUser.organizationId
-      );
-      embeddedChunks = parseInt(rows[0]?.cnt ?? '0', 10);
+      if (currentSpaces.length > 0) {
+        const spaceParams = currentSpaces.map((_space, index) => `$${index + 2}`).join(', ');
+        const rows: any[] = await db.$queryRawUnsafe(
+          `SELECT COUNT(*) as cnt FROM document_chunks
+           WHERE "organizationId" = $1
+             AND embedding IS NOT NULL
+             AND "embeddingProvider" IN (${spaceParams})`,
+          authUser.organizationId,
+          ...currentSpaces
+        );
+        embeddedChunks = parseInt(rows[0]?.cnt ?? '0', 10);
+      }
     } catch {
-      // pgvector column may not exist yet
+      console.warn('Could not read pgvector embedding coverage for AI status.');
     }
 
     const totalDocs = await db.document.count({
@@ -327,6 +367,9 @@ export class AiSearchService {
       similarityThreshold: env.SIMILARITY_THRESHOLD,
       embeddingModel: env.EMBEDDING_MODEL,
       llmModel: env.LLM_MODEL,
+      openAiEmbeddingModel: env.OPENAI_EMBEDDING_MODEL,
+      openAiLlmModel: env.OPENAI_LLM_MODEL,
+      embeddingSpaces: currentSpaces,
       stats: {
         totalDocuments: totalDocs,
         publishedDocuments: publishedDocs,

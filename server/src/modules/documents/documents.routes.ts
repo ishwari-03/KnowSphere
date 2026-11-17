@@ -2,8 +2,16 @@ import { Router } from 'express';
 import { documentsController } from './documents.controller';
 import { documentUpload } from './documents.storage';
 import { requireAuth } from '../../middleware/auth.middleware';
+import { AppError } from '../../middleware/error.middleware';
 
 const router = Router();
+
+router.param('id', (req, _res, next, id) => {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    return next(new AppError('Invalid document ID.', 400));
+  }
+  return next();
+});
 
 // Upload document (authenticated users: Admin, Manager, Employee with role-scoping)
 // Supports both POST / and POST /upload

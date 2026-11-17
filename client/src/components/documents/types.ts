@@ -48,6 +48,8 @@ export interface DocumentChunkItem {
   chunkText: string;
   tokenCount?: number | null;
   pageNumber?: number | null;
+  startPage?: number | null;
+  endPage?: number | null;
   createdAt: string;
 }
 

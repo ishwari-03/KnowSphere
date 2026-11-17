@@ -46,6 +46,9 @@ export interface DocumentResponse {
   uploaderName?: string;
   uploaderEmail?: string;
   extractedPages?: number | null;
+  chunkCount?: number | null;
+  processingError?: string | null;
+  processedAt?: Date | null;
   hasExtractedText: boolean;
   createdAt: Date;
   updatedAt: Date;

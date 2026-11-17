@@ -19,7 +19,7 @@ export class PdfExtractorService {
       return {
         text: '',
         pages: [],
-        pageCount: 1,
+        pageCount: null,
         hasText: false,
         error: err?.message || 'Failed to extract text from PDF.',
       };

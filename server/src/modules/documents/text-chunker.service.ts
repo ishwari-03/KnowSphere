@@ -118,12 +118,14 @@ export class TextChunkerService {
         const overlapBuffer: SentenceItem[] = [];
         let accumulatedOverlap = 0;
 
-        for (let j = currentBuffer.length - 1; j >= 0; j--) {
-          const prevSent = currentBuffer[j];
-          overlapBuffer.unshift(prevSent);
-          accumulatedOverlap += prevSent.words;
-          if (accumulatedOverlap >= overlapSize) {
-            break;
+        if (overlapSize > 0) {
+          for (let j = currentBuffer.length - 1; j >= 0; j--) {
+            const prevSent = currentBuffer[j];
+            overlapBuffer.unshift(prevSent);
+            accumulatedOverlap += prevSent.words;
+            if (accumulatedOverlap >= overlapSize) {
+              break;
+            }
           }
         }
 
@@ -174,7 +176,7 @@ export class TextChunkerService {
 
     const startPage = pages.length > 0 ? Math.min(...pages) : null;
     const endPage = pages.length > 0 ? Math.max(...pages) : null;
-    const pageNumber = startPage;
+    const pageNumber = startPage === endPage ? startPage : null;
 
     return {
       chunkIndex,

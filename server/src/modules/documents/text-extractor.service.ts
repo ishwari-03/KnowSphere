@@ -3,14 +3,14 @@ import mammoth from 'mammoth';
 import { cleanText } from './text-cleaner';
 
 export interface ExtractedPageResult {
-  pageNumber: number;
+  pageNumber: number | null;
   text: string;
 }
 
 export interface ExtractedDocumentResult {
   text: string;
   pages: ExtractedPageResult[];
-  pageCount: number;
+  pageCount: number | null;
   hasText: boolean;
   isScanned?: boolean;
   error?: string;
@@ -110,7 +110,7 @@ export class TextExtractorService {
       return {
         text: '',
         pages: [],
-        pageCount: 1,
+        pageCount: null,
         hasText: false,
         error: errorMessage,
       };
@@ -134,13 +134,9 @@ export class TextExtractorService {
       const rawText = cleanText(result.value || '');
       const hasText = rawText.trim().length > 0;
 
-      // Estimate page count for DOCX based on ~500 words per page
-      const wordCount = rawText.split(/\s+/).filter(Boolean).length;
-      const estimatedPages = Math.max(1, Math.ceil(wordCount / 500));
-
       const pages: ExtractedPageResult[] = [
         {
-          pageNumber: 1,
+          pageNumber: null,
           text: rawText,
         },
       ];
@@ -148,20 +144,16 @@ export class TextExtractorService {
       return {
         text: rawText,
         pages,
-        pageCount: estimatedPages,
+        pageCount: null,
         hasText,
-        error: !hasText
-          ? 'The DOCX document is empty or contains no readable text.'
-          : result.messages && result.messages.length > 0
-          ? result.messages.map((m: any) => m.message).join('; ')
-          : undefined,
+        error: !hasText ? 'The DOCX document is empty or contains no readable text.' : undefined,
       };
     } catch (err: any) {
       console.warn('DOCX extraction notice:', err?.message || err);
       return {
         text: '',
         pages: [],
-        pageCount: 1,
+        pageCount: null,
         hasText: false,
         error: `DOCX extraction failed: ${err?.message || 'Corrupted or invalid Word document.'}`,
       };

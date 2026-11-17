@@ -11,7 +11,7 @@ export interface ProcessingSummary {
   documentId: string;
   status: 'PROCESSED' | 'FAILED' | 'PROCESSING';
   chunkCount: number;
-  pageCount: number;
+  pageCount: number | null;
   totalWords: number;
   error?: string;
   processedAt?: Date;
@@ -55,27 +55,47 @@ export class DocumentProcessorService {
       }
     }
 
-    // Prevent concurrent processing runs on the same document
+    if (document.status === DocumentStatus.ARCHIVED) {
+      throw new AppError('Archived documents cannot be processed.', 409);
+    }
+
+    // Atomically claim the document so concurrent requests cannot duplicate processing.
     if (document.status === DocumentStatus.PROCESSING) {
       return {
         success: false,
         documentId: document.id,
         status: 'PROCESSING',
         chunkCount: document.chunkCount || 0,
-        pageCount: document.extractedPages || 1,
+        pageCount: document.extractedPages,
         totalWords: 0,
         error: 'Document is currently being processed by another task.',
       };
     }
 
     // 2. Mark document as PROCESSING
-    await db.document.update({
-      where: { id: document.id },
+    const claimed = await db.document.updateMany({
+      where: {
+        id: document.id,
+        organizationId: authUser.organizationId,
+        status: { not: DocumentStatus.PROCESSING },
+      },
       data: {
         status: DocumentStatus.PROCESSING,
         processingError: null,
       },
     });
+
+    if (claimed.count === 0) {
+      return {
+        success: false,
+        documentId: document.id,
+        status: 'PROCESSING',
+        chunkCount: document.chunkCount || 0,
+        pageCount: document.extractedPages,
+        totalWords: 0,
+        error: 'Document is currently being processed by another task.',
+      };
+    }
 
     try {
       // 3. Download original file from Supabase Storage
@@ -85,6 +105,12 @@ export class DocumentProcessorService {
       const isDocx =
         document.originalName.toLowerCase().endsWith('.docx') ||
         document.mimeType.includes('wordprocessingml');
+      const isPdf =
+        document.originalName.toLowerCase().endsWith('.pdf') ||
+        document.mimeType === 'application/pdf';
+      if (!isDocx && !isPdf) {
+        throw new AppError('Unsupported document format. Only PDF and DOCX files can be processed.', 400);
+      }
       const fileType = isDocx ? 'docx' : 'pdf';
 
       const extraction = await textExtractorService.extractDocument(fileBuffer, fileType);
@@ -97,22 +123,14 @@ export class DocumentProcessorService {
             ? 'Scanned or image-only document with no extractable text layer. Optical Character Recognition (OCR) is required.'
             : 'Document contains no extractable text.');
 
-        await db.document.update({
-          where: { id: document.id },
-          data: {
-            status: DocumentStatus.FAILED,
-            processingError: failureReason,
-            processedAt: new Date(),
-            chunkCount: 0,
-          },
-        });
+        await this.markFailed(document.id, failureReason);
 
         return {
           success: false,
           documentId: document.id,
           status: 'FAILED',
           chunkCount: 0,
-          pageCount: extraction.pageCount || 1,
+          pageCount: extraction.pageCount,
           totalWords: 0,
           error: failureReason,
           processedAt: new Date(),
@@ -124,15 +142,7 @@ export class DocumentProcessorService {
 
       if (chunks.length === 0) {
         const failureReason = 'Document text was insufficient to generate semantic chunks.';
-        await db.document.update({
-          where: { id: document.id },
-          data: {
-            status: DocumentStatus.FAILED,
-            processingError: failureReason,
-            processedAt: new Date(),
-            chunkCount: 0,
-          },
-        });
+        await this.markFailed(document.id, failureReason);
 
         return {
           success: false,
@@ -161,6 +171,8 @@ export class DocumentProcessorService {
             chunkText: c.chunkText,
             tokenCount: c.tokenCount,
             pageNumber: c.pageNumber,
+            startPage: c.startPage,
+            endPage: c.endPage,
             organizationId: document.organizationId,
             departmentId: document.departmentId,
           })),
@@ -194,29 +206,41 @@ export class DocumentProcessorService {
     } catch (err: any) {
       console.error(`Document processing failed for document ${document.id}:`, err);
 
-      const errorMessage = err?.message || 'Unexpected error occurred during document processing.';
+      const errorMessage =
+        err instanceof AppError && err.statusCode < 500
+          ? err.message
+          : 'Document processing failed. Verify the source file and try again.';
 
       // Never leave document stuck in PROCESSING
-      await db.document.update({
-        where: { id: document.id },
-        data: {
-          status: DocumentStatus.FAILED,
-          processingError: errorMessage,
-          processedAt: new Date(),
-        },
-      });
+      await this.markFailed(document.id, errorMessage);
 
       return {
         success: false,
         documentId: document.id,
         status: 'FAILED',
         chunkCount: 0,
-        pageCount: 1,
+        pageCount: document.extractedPages,
         totalWords: 0,
         error: errorMessage,
         processedAt: new Date(),
       };
     }
+  }
+
+  private async markFailed(documentId: string, reason: string): Promise<void> {
+    await db.$transaction(async (tx) => {
+      await tx.documentChunk.deleteMany({ where: { documentId } });
+      await tx.document.update({
+        where: { id: documentId },
+        data: {
+          status: DocumentStatus.FAILED,
+          processingError: reason,
+          processedAt: new Date(),
+          chunkCount: 0,
+          extractedText: null,
+        },
+      });
+    });
   }
 
   /**
@@ -262,6 +286,8 @@ export class DocumentProcessorService {
         chunkText: true,
         tokenCount: true,
         pageNumber: true,
+        startPage: true,
+        endPage: true,
         createdAt: true,
       },
     });
@@ -322,7 +348,7 @@ export class DocumentProcessorService {
       status: readableStatus,
       rawStatus: document.status,
       chunkCount: document.chunkCount || 0,
-      extractedPages: document.extractedPages || 1,
+      extractedPages: document.extractedPages,
       processedAt: document.processedAt,
       processingError: document.processingError,
     };

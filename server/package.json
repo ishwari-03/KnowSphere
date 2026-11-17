@@ -12,7 +12,8 @@
     "seed": "tsx prisma/seed.ts",
     "test:documents": "tsx test/test-document-module.ts",
     "test:supabase": "tsx test/test-supabase-documents.ts",
-    "test:chunking": "tsx test/test-chunking-module.ts"
+    "test:chunking": "tsx test/test-chunking-module.ts",
+    "test:ai-fallback": "tsx test/test-ai-fallback.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"
