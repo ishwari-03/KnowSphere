@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { AppError } from '../../middleware/error.middleware';
 import { aiSearchService } from './ai-search.service';
+import { aiConversationsService } from './ai-conversations.service';
 
 export class AiController {
   /**
@@ -38,18 +39,42 @@ export class AiController {
     try {
       if (!req.user) throw new AppError('Unauthorized.', 401);
 
-      const { question, departmentId } = req.body;
+      const { question, departmentId, conversationId } = req.body;
 
       if (!question || typeof question !== 'string' || question.trim().length < 5) {
         throw new AppError('A question of at least 5 characters is required.', 400);
+      }
+      if (conversationId !== undefined && (typeof conversationId !== 'string' || !conversationId.trim())) {
+        throw new AppError('conversationId must be a non-empty string.', 400);
       }
 
       const result = await aiSearchService.askQuestion(req.user, {
         question: question.trim(),
         departmentId: departmentId || undefined,
+        conversationId,
       });
 
       return res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async listConversations(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new AppError('Unauthorized.', 401);
+      const conversations = await aiConversationsService.listConversations(req.user);
+      return res.status(200).json(conversations);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async getConversation(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) throw new AppError('Unauthorized.', 401);
+      const conversation = await aiConversationsService.getConversation(req.user, req.params.id);
+      return res.status(200).json(conversation);
     } catch (err) {
       next(err);
     }
@@ -62,7 +87,10 @@ export class AiController {
   async embedDocument(req: Request, res: Response, next: NextFunction) {
     try {
       if (!req.user) throw new AppError('Unauthorized.', 401);
-      if (req.user.role !== 'ADMIN' && req.user.role !== 'MANAGER') {
+      if (
+        !req.user.isPrimaryAdmin &&
+        !req.user.departmentMemberships.some((membership) => membership.role === 'MANAGER')
+      ) {
         throw new AppError('Only Admins and Managers can trigger document embedding.', 403);
       }
 
@@ -80,7 +108,7 @@ export class AiController {
   async embedAll(req: Request, res: Response, next: NextFunction) {
     try {
       if (!req.user) throw new AppError('Unauthorized.', 401);
-      if (req.user.role !== 'ADMIN') {
+      if (!req.user.isPrimaryAdmin) {
         throw new AppError('Only Admins can trigger organization-wide re-embedding.', 403);
       }
 

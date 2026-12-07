@@ -2,6 +2,7 @@ import { Prisma, DocumentCategory, DocumentStatus } from '@prisma/client';
 import { db } from '../../config/db';
 import { AuthUser } from '../../middleware/auth.middleware';
 import { AppError } from '../../middleware/error.middleware';
+import { canAccessDepartment, getMembershipRole, isPrimaryAdmin } from '../../middleware/department-access';
 import {
   UploadDocumentDto,
   UpdateDocumentDto,
@@ -44,6 +45,7 @@ export class DocumentsService {
       status: doc.status,
       organizationId: doc.organizationId,
       departmentId: doc.departmentId,
+      organizationShareRequested: doc.organizationShareRequested,
       departmentName: doc.department ? doc.department.name : null,
       uploaderId: doc.uploaderId,
       uploadedBy: doc.uploaderId,
@@ -100,28 +102,28 @@ export class DocumentsService {
         throw new AppError('Target department not found in your organization.', 404);
       }
 
-      // Non-admins can only upload to their assigned department
-      if (authUser.role === 'EMPLOYEE' && authUser.departmentId !== data.departmentId) {
-        throw new AppError('Employees can only upload documents to their assigned department.', 403);
-      }
-
-      if (authUser.role === 'MANAGER' && authUser.departmentId !== data.departmentId) {
-        throw new AppError('Managers can only upload documents to their managed department.', 403);
+      if (!canAccessDepartment(authUser, dept.id)) {
+        throw new AppError('You are not a member of the target department.', 403);
       }
 
       targetDepartmentId = dept.id;
     } else {
-      // Trying to upload an org-wide document (departmentId = null)
-      if (authUser.role === 'EMPLOYEE') {
-        if (authUser.departmentId) {
-          targetDepartmentId = authUser.departmentId;
-        } else {
-          throw new AppError('Employees without a department cannot publish organization-wide documents.', 403);
+      if (!isPrimaryAdmin(authUser)) {
+        if (!authUser.departmentId) {
+          throw new AppError('Select a department you belong to before uploading.', 403);
         }
-      } else if (authUser.role === 'MANAGER') {
-        if (authUser.departmentId) {
-          targetDepartmentId = authUser.departmentId;
-        }
+        targetDepartmentId = authUser.departmentId;
+      }
+    }
+
+    const requestOrganizationShare = data.requestOrganizationShare === true;
+    if (requestOrganizationShare) {
+      if (
+        isPrimaryAdmin(authUser) ||
+        !targetDepartmentId ||
+        getMembershipRole(authUser, targetDepartmentId) !== 'MANAGER'
+      ) {
+        throw new AppError('Only a department Manager can request organization-wide sharing for a department document.', 403);
       }
     }
 
@@ -159,6 +161,7 @@ export class DocumentsService {
           fileSize: file.size,
           category,
           status: DocumentStatus.PUBLISHED,
+          organizationShareRequested: requestOrganizationShare,
           organizationId: authUser.organizationId,
           departmentId: targetDepartmentId,
           uploaderId: authUser.userId,
@@ -204,36 +207,34 @@ export class DocumentsService {
     ];
 
     // Role-based visibility
-    if (authUser.role === 'ADMIN') {
+    if (isPrimaryAdmin(authUser)) {
       // Admins see all documents in their organization
       if (query.departmentId) {
         if (query.departmentId === 'org-wide') {
           andConditions.push({ departmentId: null });
         } else {
+          const department = await db.department.findFirst({
+            where: { id: query.departmentId, organizationId: authUser.organizationId },
+            select: { id: true },
+          });
+          if (!department) throw new AppError('Department not found in your organization.', 404);
           andConditions.push({ departmentId: query.departmentId });
         }
       }
     } else {
-      // Managers and Employees: can see org-wide docs OR their department's docs
-      if (authUser.departmentId) {
-        andConditions.push({
-          OR: [{ departmentId: null }, { departmentId: authUser.departmentId }],
-        });
-      } else {
-        // User has no department assigned, can only see org-wide
-        andConditions.push({ departmentId: null });
-      }
-
-      // If user explicitly filtered by department
       if (query.departmentId) {
         if (query.departmentId === 'org-wide') {
           andConditions.push({ departmentId: null });
-        } else if (query.departmentId === authUser.departmentId) {
-          andConditions.push({ departmentId: authUser.departmentId });
+        } else if (authUser.departmentMemberships.some((item) => item.departmentId === query.departmentId)) {
+          andConditions.push({ departmentId: query.departmentId });
         } else {
-          // Attempted to view another department: force empty result
-          andConditions.push({ id: 'none' });
+          throw new AppError('You are not a member of the requested department.', 403);
         }
+      } else {
+        const departmentIds = authUser.departmentMemberships.map((item) => item.departmentId);
+        andConditions.push({
+          OR: [{ departmentId: null }, { departmentId: { in: departmentIds } }],
+        });
       }
     }
 
@@ -316,10 +317,8 @@ export class DocumentsService {
     }
 
     // Check department authorization
-    if (document.departmentId !== null && authUser.role !== 'ADMIN') {
-      if (document.departmentId !== authUser.departmentId) {
-        throw new AppError('You do not have permission to view documents from this department.', 403);
-      }
+    if (!canAccessDepartment(authUser, document.departmentId)) {
+      throw new AppError('You do not have permission to view documents from this department.', 403);
     }
 
     return this.formatDocument(document);
@@ -346,10 +345,8 @@ export class DocumentsService {
     }
 
     // Check department authorization
-    if (document.departmentId !== null && authUser.role !== 'ADMIN') {
-      if (document.departmentId !== authUser.departmentId) {
-        throw new AppError('You do not have permission to view this document.', 403);
-      }
+    if (!canAccessDepartment(authUser, document.departmentId)) {
+      throw new AppError('You do not have permission to view this document.', 403);
     }
 
     const signedUrl = await createSignedUrl(document.storageKey, 60);
@@ -384,10 +381,8 @@ export class DocumentsService {
     }
 
     // Check department authorization
-    if (document.departmentId !== null && authUser.role !== 'ADMIN') {
-      if (document.departmentId !== authUser.departmentId) {
-        throw new AppError('You do not have permission to download this document.', 403);
-      }
+    if (!canAccessDepartment(authUser, document.departmentId)) {
+      throw new AppError('You do not have permission to download this document.', 403);
     }
 
     const signedUrl = await createSignedUrl(document.storageKey, 60, document.originalName);
@@ -417,10 +412,8 @@ export class DocumentsService {
     }
 
     // Check department authorization
-    if (document.departmentId !== null && authUser.role !== 'ADMIN') {
-      if (document.departmentId !== authUser.departmentId) {
-        throw new AppError('You do not have permission to download documents from this department.', 403);
-      }
+    if (!canAccessDepartment(authUser, document.departmentId)) {
+      throw new AppError('You do not have permission to download documents from this department.', 403);
     }
 
     const buffer = await downloadFromSupabase(document.storageKey);
@@ -452,17 +445,15 @@ export class DocumentsService {
       throw new AppError('Document not found.', 404);
     }
 
-    // Permission check for modifying
-    if (authUser.role === 'EMPLOYEE' && existing.uploaderId !== authUser.userId) {
-      throw new AppError('Employees can only modify documents they uploaded.', 403);
+    if (!canAccessDepartment(authUser, existing.departmentId)) {
+      throw new AppError('You do not have permission to modify this document.', 403);
     }
-
-    if (authUser.role === 'MANAGER') {
-      const isDeptDoc = existing.departmentId === authUser.departmentId;
-      const isOwnDoc = existing.uploaderId === authUser.userId;
-      if (!isDeptDoc && !isOwnDoc) {
-        throw new AppError('Managers can only modify documents belonging to their department or uploaded by themselves.', 403);
-      }
+    if (
+      !isPrimaryAdmin(authUser) &&
+      getMembershipRole(authUser, existing.departmentId || '') !== 'MANAGER' &&
+      existing.uploaderId !== authUser.userId
+    ) {
+      throw new AppError('Only a department Manager or the document uploader can modify this document.', 403);
     }
 
     const updateData: Prisma.DocumentUpdateInput = {};
@@ -510,17 +501,15 @@ export class DocumentsService {
       throw new AppError('Document not found.', 404);
     }
 
-    // Archive permissions: Admin, Manager of department, or original uploader
-    if (authUser.role === 'EMPLOYEE' && existing.uploaderId !== authUser.userId) {
+    if (!canAccessDepartment(authUser, existing.departmentId)) {
       throw new AppError('You do not have permission to archive this document.', 403);
     }
-
-    if (authUser.role === 'MANAGER') {
-      const isDeptDoc = existing.departmentId === authUser.departmentId;
-      const isOwnDoc = existing.uploaderId === authUser.userId;
-      if (!isDeptDoc && !isOwnDoc) {
-        throw new AppError('You can only archive documents from your department or uploaded by you.', 403);
-      }
+    if (
+      !isPrimaryAdmin(authUser) &&
+      getMembershipRole(authUser, existing.departmentId || '') !== 'MANAGER' &&
+      existing.uploaderId !== authUser.userId
+    ) {
+      throw new AppError('Only a department Manager or the document uploader can archive this document.', 403);
     }
 
     const updated = await db.document.update({
@@ -554,17 +543,14 @@ export class DocumentsService {
       throw new AppError('Document not found.', 404);
     }
 
-    // Permission check for deletion
-    if (authUser.role === 'EMPLOYEE' && existing.uploaderId !== authUser.userId) {
-      throw new AppError('Employees can only delete documents they uploaded.', 403);
+    if (!canAccessDepartment(authUser, existing.departmentId)) {
+      throw new AppError('You do not have permission to delete this document.', 403);
     }
-
-    if (authUser.role === 'MANAGER') {
-      const isDeptDoc = existing.departmentId === authUser.departmentId;
-      const isOwnDoc = existing.uploaderId === authUser.userId;
-      if (!isDeptDoc && !isOwnDoc) {
-        throw new AppError('Managers can only delete documents from their department or uploaded by themselves.', 403);
-      }
+    if (
+      !isPrimaryAdmin(authUser) &&
+      getMembershipRole(authUser, existing.departmentId || '') !== 'MANAGER'
+    ) {
+      throw new AppError('Only the primary Admin or a Manager of this department can permanently delete documents.', 403);
     }
 
     // 1. Delete physical file from Supabase Storage
@@ -580,6 +566,77 @@ export class DocumentsService {
     });
 
     return { message: 'Document deleted successfully.', id: documentId };
+  }
+
+  async requestOrganizationShare(authUser: AuthUser, documentId: string): Promise<DocumentResponse> {
+    const existing = await db.document.findFirst({
+      where: {
+        id: documentId,
+        organizationId: authUser.organizationId,
+      },
+    });
+
+    if (!existing) {
+      throw new AppError('Document not found.', 404);
+    }
+    if (
+      !existing.departmentId ||
+      getMembershipRole(authUser, existing.departmentId) !== 'MANAGER'
+    ) {
+      throw new AppError('Only a Manager of the document department can request organization-wide sharing.', 403);
+    }
+    if (existing.organizationShareRequested) {
+      throw new AppError('An organization-wide sharing request is already pending.', 409);
+    }
+
+    const updated = await db.document.update({
+      where: { id: documentId },
+      data: { organizationShareRequested: true },
+      include: {
+        uploader: { select: { id: true, name: true, email: true } },
+        department: { select: { id: true, name: true } },
+      },
+    });
+
+    return this.formatDocument(updated);
+  }
+
+  async decideOrganizationShare(
+    authUser: AuthUser,
+    documentId: string,
+    approved: boolean
+  ): Promise<DocumentResponse> {
+    if (!isPrimaryAdmin(authUser)) {
+      throw new AppError('Only the primary Admin can approve or decline organization-wide sharing.', 403);
+    }
+
+    const existing = await db.document.findFirst({
+      where: {
+        id: documentId,
+        organizationId: authUser.organizationId,
+      },
+    });
+
+    if (!existing) {
+      throw new AppError('Document not found.', 404);
+    }
+    if (!existing.organizationShareRequested || !existing.departmentId) {
+      throw new AppError('This document has no pending organization-wide sharing request.', 409);
+    }
+
+    const updated = await db.document.update({
+      where: { id: documentId },
+      data: {
+        organizationShareRequested: false,
+        ...(approved ? { departmentId: null } : {}),
+      },
+      include: {
+        uploader: { select: { id: true, name: true, email: true } },
+        department: { select: { id: true, name: true } },
+      },
+    });
+
+    return this.formatDocument(updated);
   }
 }
 

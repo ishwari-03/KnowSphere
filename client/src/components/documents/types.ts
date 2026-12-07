@@ -25,6 +25,7 @@ export interface DocumentItem {
   status: DocumentStatus;
   organizationId: string;
   departmentId: string | null;
+  organizationShareRequested: boolean;
   departmentName?: string | null;
   uploaderId: string;
   uploaderName?: string;

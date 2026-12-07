@@ -3,7 +3,7 @@ import { api } from '../lib/api';
 import {
   Sparkles, Send, User, AlertCircle, CheckCircle,
   BookOpen, ChevronDown, ChevronUp, Loader2, Info,
-  FileText, Search,
+  FileText, Search, History, Plus,
 } from 'lucide-react';
 
 
@@ -27,6 +27,33 @@ interface AiAnswer {
   provider: string;
 }
 
+interface AiAskResponse extends AiAnswer {
+  conversationId: string;
+}
+
+interface StoredConversation {
+  id: string;
+  title: string;
+  updatedAt: string;
+  turnCount: number;
+}
+
+interface StoredChatTurn {
+  id: string;
+  question: string;
+  answer: string;
+  confidence: AiAnswer['confidence'];
+  hasSufficientEvidence: boolean;
+  provider: string;
+  sources: Source[];
+  createdAt: string;
+}
+
+interface StoredConversationDetail {
+  id: string;
+  turns: StoredChatTurn[];
+}
+
 interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -35,6 +62,42 @@ interface Message {
   loading?: boolean;
   error?: string;
   timestamp: Date;
+}
+
+const welcomeMessage: Message = {
+  id: 'welcome',
+  role: 'assistant',
+  text: "Hello! I'm KnowSphere AI. Ask me anything about your organization's documents, policies, procedures, technical specs, and more. I'll search your knowledge base and provide grounded answers with source citations.",
+  timestamp: new Date(),
+};
+
+function messagesFromTurns(turns: StoredChatTurn[]): Message[] {
+  const messages: Message[] = [{ ...welcomeMessage, timestamp: new Date() }];
+  for (const turn of turns) {
+    const timestamp = new Date(turn.createdAt);
+    messages.push(
+      {
+        id: `${turn.id}-question`,
+        role: 'user',
+        text: turn.question,
+        timestamp,
+      },
+      {
+        id: `${turn.id}-answer`,
+        role: 'assistant',
+        text: turn.answer,
+        answer: {
+          answer: turn.answer,
+          confidence: turn.confidence,
+          hasSufficientEvidence: turn.hasSufficientEvidence,
+          provider: turn.provider,
+          sources: turn.sources,
+        },
+        timestamp,
+      }
+    );
+  }
+  return messages;
 }
 
 interface AiStatus {
@@ -243,14 +306,12 @@ const MessageBubble: React.FC<{ message: Message }> = ({ message }) => {
 // â”€â”€â”€ Main Component â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export const AiAssistant: React.FC = () => {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: "Hello! I'm KnowSphere AI. Ask me anything about your organization's documents, policies, procedures, technical specs, and more. I'll search your knowledge base and provide grounded answers with source citations.",
-      timestamp: new Date(),
-    },
-  ]);
+  const [messages, setMessages] = useState<Message[]>([{ ...welcomeMessage }]);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<StoredConversation[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState('');
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [status, setStatus] = useState<AiStatus | null>(null);
@@ -264,7 +325,48 @@ export const AiAssistant: React.FC = () => {
 
   useEffect(() => {
     api.get('/ai/status').then((r) => setStatus(r.data)).catch(() => { });
+    const loadLatestConversation = async () => {
+      try {
+        setHistoryLoading(true);
+        const { data: savedConversations } = await api.get<StoredConversation[]>('/ai/conversations');
+        setConversations(savedConversations);
+        if (savedConversations.length > 0) {
+          const { data } = await api.get<StoredConversationDetail>(
+            `/ai/conversations/${savedConversations[0].id}`
+          );
+          setConversationId(data.id);
+          setMessages(messagesFromTurns(data.turns));
+        }
+      } catch {
+        setHistoryError('Could not load saved chat history.');
+      } finally {
+        setHistoryLoading(false);
+      }
+    };
+    loadLatestConversation();
   }, []);
+
+  const openConversation = async (id: string) => {
+    try {
+      setHistoryLoading(true);
+      setHistoryError('');
+      const { data } = await api.get<StoredConversationDetail>(`/ai/conversations/${id}`);
+      setConversationId(data.id);
+      setMessages(messagesFromTurns(data.turns));
+      setShowHistory(false);
+    } catch {
+      setHistoryError('Could not open this conversation.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const startNewChat = () => {
+    setConversationId(null);
+    setMessages([{ ...welcomeMessage, timestamp: new Date() }]);
+    setHistoryError('');
+    setShowHistory(false);
+  };
 
   const sendMessage = async () => {
     const q = input.trim();
@@ -289,7 +391,11 @@ export const AiAssistant: React.FC = () => {
     setSending(true);
 
     try {
-      const { data } = await api.post<AiAnswer>('/ai/ask', { question: q });
+      const { data } = await api.post<AiAskResponse>('/ai/ask', {
+        question: q,
+        conversationId: conversationId || undefined,
+      });
+      setConversationId(data.conversationId);
       const aiMsg: Message = {
         id: loadingMsg.id,
         role: 'assistant',
@@ -298,6 +404,13 @@ export const AiAssistant: React.FC = () => {
         timestamp: new Date(),
       };
       setMessages((prev) => prev.map((m) => (m.id === loadingMsg.id ? aiMsg : m)));
+      try {
+        const { data: savedConversations } = await api.get<StoredConversation[]>('/ai/conversations');
+        setConversations(savedConversations);
+        setHistoryError('');
+      } catch {
+        setHistoryError('Chat saved, but the history list could not be refreshed.');
+      }
     } catch (err: any) {
       const errMsg = err?.response?.data?.message || 'An error occurred. Please try again.';
       setMessages((prev) =>
@@ -352,6 +465,32 @@ export const AiAssistant: React.FC = () => {
           </div>
         </div>
         <button
+          onClick={startNewChat}
+          disabled={sending}
+          title="Start a new chat"
+          style={{
+            height: '32px', padding: '0 9px', border: '1px solid var(--border)',
+            borderRadius: '8px', background: 'var(--bg-content)', cursor: sending ? 'default' : 'pointer',
+            display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-secondary)',
+            opacity: sending ? 0.5 : 1, fontSize: '11px',
+          }}
+        >
+          <Plus size={14} /> New
+        </button>
+        <button
+          onClick={() => setShowHistory(!showHistory)}
+          disabled={sending}
+          title="Chat history"
+          style={{
+            width: '32px', height: '32px', border: '1px solid var(--border)',
+            borderRadius: '8px', background: 'var(--bg-content)', cursor: sending ? 'default' : 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            color: 'var(--text-muted)', opacity: sending ? 0.5 : 1,
+          }}
+        >
+          <History size={15} />
+        </button>
+        <button
           onClick={() => setShowStatus(!showStatus)}
           title="AI Status"
           style={{
@@ -364,6 +503,50 @@ export const AiAssistant: React.FC = () => {
           <Info size={15} />
         </button>
       </div>
+
+      {showHistory && (
+        <div style={{
+          maxHeight: '240px', overflowY: 'auto', padding: '10px 16px',
+          borderBottom: '1px solid var(--border)', background: 'var(--bg-content)',
+        }}>
+          <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '6px' }}>
+            Recent conversations
+          </div>
+          {historyError && (
+            <div style={{ color: '#ef4444', fontSize: '12px', padding: '6px 0' }}>{historyError}</div>
+          )}
+          {historyLoading && (
+            <div style={{ color: 'var(--text-muted)', fontSize: '12px', padding: '6px 0' }}>Loading history...</div>
+          )}
+          {!historyLoading && conversations.length === 0 && (
+            <div style={{ color: 'var(--text-muted)', fontSize: '12px', padding: '6px 0' }}>No saved conversations yet.</div>
+          )}
+          {conversations.map((conversation) => (
+            <button
+              key={conversation.id}
+              onClick={() => openConversation(conversation.id)}
+              disabled={sending}
+              style={{
+                display: 'block', width: '100%', textAlign: 'left', padding: '8px',
+                border: 'none', borderRadius: '6px', background: 'transparent',
+                color: 'var(--text-primary)', cursor: sending ? 'default' : 'pointer',
+                fontSize: '12px', opacity: sending ? 0.5 : 1,
+              }}
+            >
+              <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {conversation.title}
+              </span>
+              <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+                {conversation.turnCount} exchange{conversation.turnCount === 1 ? '' : 's'} · {new Date(conversation.updatedAt).toLocaleDateString()}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {historyError && !showHistory && (
+        <div style={{ padding: '6px 16px', color: '#ef4444', fontSize: '11px' }}>{historyError}</div>
+      )}
 
       {/* Status panel */}
       {showStatus && status && (

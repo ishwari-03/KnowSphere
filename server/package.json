@@ -8,12 +8,15 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "prisma:generate": "prisma generate",
-    "prisma:push": "prisma db push",
+    "prisma:push": "prisma db push && prisma migrate deploy",
+    "prisma:migrate": "prisma migrate deploy",
     "seed": "tsx prisma/seed.ts",
     "test:documents": "tsx test/test-document-module.ts",
     "test:supabase": "tsx test/test-supabase-documents.ts",
     "test:chunking": "tsx test/test-chunking-module.ts",
-    "test:ai-fallback": "tsx test/test-ai-fallback.ts"
+    "test:ai-fallback": "tsx test/test-ai-fallback.ts",
+    "test:knowledge-gaps": "tsx test/test-knowledge-gaps.ts",
+    "test:e2e-gaps": "tsx test/test-e2e-workflow.ts"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

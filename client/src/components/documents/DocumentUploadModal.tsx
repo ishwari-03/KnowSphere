@@ -21,7 +21,7 @@ interface Department {
 interface DocumentUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: () => void;
+  onSuccess: (organizationShareRequested: boolean) => void;
   departments: Department[];
 }
 
@@ -41,6 +41,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
   const [departmentId, setDepartmentId] = useState<string>(
     user?.role === 'ADMIN' ? '' : (user?.departmentId || '')
   );
+  const [requestOrganizationShare, setRequestOrganizationShare] = useState(false);
 
   const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -111,6 +112,9 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
     if (departmentId) {
       formData.append('departmentId', departmentId);
     }
+    if (requestOrganizationShare) {
+      formData.append('requestOrganizationShare', 'true');
+    }
 
     try {
       await api.post('/documents/upload', formData, {
@@ -125,7 +129,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         },
       });
 
-      onSuccess();
+      onSuccess(requestOrganizationShare);
       onClose();
     } catch (err: any) {
       console.error('Document upload error:', err);
@@ -435,6 +439,26 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                 )}
               </div>
             </div>
+
+            {user.role === 'MANAGER' && (
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: uploading ? 'default' : 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={requestOrganizationShare}
+                  onChange={(event) => setRequestOrganizationShare(event.target.checked)}
+                  disabled={uploading}
+                  style={{ marginTop: '3px' }}
+                />
+                <span>
+                  <span style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                    Request organization-wide sharing
+                  </span>
+                  <span style={{ display: 'block', fontSize: '11.5px', color: 'var(--text-muted)' }}>
+                    An Admin must approve. Until then, the document stays available only to your department.
+                  </span>
+                </span>
+              </label>
+            )}
 
             <div
               style={{

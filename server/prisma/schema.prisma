@@ -16,12 +16,17 @@ enum Role {
 model Organization {
   id          String          @id @default(uuid())
   name        String
+  primaryAdminId String?      @unique
+  primaryAdmin User?          @relation("PrimaryAdmin", fields: [primaryAdminId], references: [id], onDelete: Restrict)
   createdAt   DateTime        @default(now())
   updatedAt   DateTime        @updatedAt
-  users       User[]
+  users       User[]          @relation("OrganizationUsers")
   departments Department[]
   documents   Document[]
   chunks      DocumentChunk[]
+  knowledgeGaps       KnowledgeGap[]
+  unansweredQuestions UnansweredQuestion[]
+  aiConversations     AiConversation[]
 
   @@map("organizations")
 }
@@ -35,9 +40,13 @@ model Department {
   managerId      String?         @unique
   manager        User?           @relation("DepartmentManager", fields: [managerId], references: [id], onDelete: SetNull)
   
-  members        User[]          @relation("DepartmentMembers")
+  members        User[]          @relation("LegacyDepartmentMembers")
+  memberships    DepartmentMembership[]
   documents      Document[]
   chunks         DocumentChunk[]
+  knowledgeGaps       KnowledgeGap[]
+  unansweredQuestions UnansweredQuestion[]
+  aiChatTurns         AiChatTurn[]
   
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
@@ -54,20 +63,45 @@ model User {
   role              Role         @default(EMPLOYEE)
   
   organizationId    String
-  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organization      Organization @relation("OrganizationUsers", fields: [organizationId], references: [id], onDelete: Cascade)
+  primaryForOrganizations Organization[] @relation("PrimaryAdmin")
   
+  // Retained for compatibility while membership data is migrated; authorization uses memberships.
   departmentId      String?
-  department        Department?  @relation("DepartmentMembers", fields: [departmentId], references: [id], onDelete: SetNull)
+  department        Department?  @relation("LegacyDepartmentMembers", fields: [departmentId], references: [id], onDelete: SetNull)
+  departmentMemberships DepartmentMembership[]
   
   managedDepartment Department?  @relation("DepartmentManager")
 
   mustChangePassword Boolean     @default(true)
   documents         Document[]
+  unansweredQuestions UnansweredQuestion[]
+  resolvedGaps       KnowledgeGap[]       @relation("ResolvedGaps")
+  aiConversations    AiConversation[]
   
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
   @@map("users")
+}
+
+enum DepartmentRole {
+  MANAGER
+  EMPLOYEE
+}
+
+model DepartmentMembership {
+  userId       String
+  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  departmentId String
+  department   Department     @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  role         DepartmentRole @default(EMPLOYEE)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@id([userId, departmentId])
+  @@index([departmentId, role])
+  @@map("user_departments")
 }
 
 enum DocumentStatus {
@@ -96,6 +130,7 @@ model Document {
   fileSize        Int
   category        DocumentCategory @default(GENERAL)
   status          DocumentStatus   @default(PUBLISHED)
+  organizationShareRequested Boolean @default(false)
 
   organizationId  String
   organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -153,5 +188,128 @@ model DocumentChunk {
   @@index([departmentId])
   @@index([embeddingProvider])
   @@map("document_chunks")
+}
+
+enum KnowledgeGapStatus {
+  NEW
+  UNDER_REVIEW
+  DOCUMENTATION_REQUIRED
+  RESOLVED
+  DISMISSED
+}
+
+enum QuestionStatus {
+  UNANSWERED
+  UNDER_REVIEW
+  RESOLVED
+}
+
+model KnowledgeGap {
+  id                 String             @id @default(uuid())
+  organizationId     String
+  organization       Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  departmentId       String?
+  department         Department?        @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  title              String
+  description        String?            @db.Text
+  status             KnowledgeGapStatus @default(NEW)
+  occurrences        Int                @default(1)
+  distinctUsersCount Int                @default(1)
+  notes              String?            @db.Text
+
+  resolvedAt         DateTime?
+  resolvedById       String?
+  resolvedBy         User?              @relation("ResolvedGaps", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  firstSeenAt        DateTime           @default(now())
+  lastSeenAt         DateTime           @default(now())
+
+  embedding          Unsupported("vector(768)")?
+  embeddingProvider  String?
+
+  questions          UnansweredQuestion[]
+
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@index([organizationId])
+  @@index([departmentId])
+  @@index([status])
+  @@index([lastSeenAt])
+  @@map("knowledge_gaps")
+}
+
+model UnansweredQuestion {
+  id                 String             @id @default(uuid())
+  organizationId     String
+  organization       Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  departmentId       String?
+  department         Department?        @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+
+  userId             String
+  user               User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  question           String             @db.Text
+  answer             String?            @db.Text
+  confidence         String?            @default("INSUFFICIENT")
+  status             QuestionStatus     @default(UNANSWERED)
+
+  knowledgeGapId     String?
+  knowledgeGap       KnowledgeGap?      @relation(fields: [knowledgeGapId], references: [id], onDelete: SetNull)
+  aiChatTurns        AiChatTurn[]
+
+  embedding          Unsupported("vector(768)")?
+  embeddingProvider  String?
+
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  @@index([organizationId])
+  @@index([departmentId])
+  @@index([userId])
+  @@index([knowledgeGapId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("unanswered_questions")
+}
+
+model AiConversation {
+  id             String        @id @default(uuid())
+  userId         String
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organizationId String
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  turns          AiChatTurn[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([userId, updatedAt])
+  @@index([organizationId])
+  @@map("ai_conversations")
+}
+
+model AiChatTurn {
+  id                  String             @id @default(uuid())
+  conversationId      String
+  conversation        AiConversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  departmentId        String?
+  department          Department?        @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  question            String             @db.Text
+  answer              String             @db.Text
+  confidence          String
+  hasSufficientEvidence Boolean
+  provider            String
+  sources             Json
+  unansweredQuestionId String?
+  unansweredQuestion  UnansweredQuestion? @relation(fields: [unansweredQuestionId], references: [id], onDelete: SetNull)
+  createdAt           DateTime           @default(now())
+
+  @@index([conversationId, createdAt])
+  @@index([departmentId])
+  @@index([unansweredQuestionId])
+  @@map("ai_chat_turns")
 }
 

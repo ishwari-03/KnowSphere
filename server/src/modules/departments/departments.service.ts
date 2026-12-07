@@ -1,9 +1,11 @@
 import { db } from '../../config/db';
 import { AppError } from '../../middleware/error.middleware';
+import { AuthUser } from '../../middleware/auth.middleware';
 import { CreateDepartmentDto, AssignManagerDto } from './departments.types';
 
 export class DepartmentsService {
-  async create(organizationId: string, data: CreateDepartmentDto) {
+  async create(authUser: AuthUser, data: CreateDepartmentDto) {
+    const organizationId = authUser.organizationId;
     const existing = await db.department.findUnique({
       where: {
         organizationId_name: {
@@ -23,10 +25,14 @@ export class DepartmentsService {
           id: data.managerId,
           organizationId,
         },
+        include: { organization: { select: { primaryAdminId: true } } },
       });
 
       if (!managerUser) {
         throw new AppError('Specified manager does not exist in your organization.', 400);
+      }
+      if (managerUser.organization.primaryAdminId === managerUser.id) {
+        throw new AppError('The primary Admin cannot be assigned a department Manager role.', 400);
       }
     }
 
@@ -40,12 +46,14 @@ export class DepartmentsService {
       });
 
       if (data.managerId) {
-        await tx.user.update({
-          where: { id: data.managerId },
-          data: {
-            departmentId: dept.id,
-            role: 'MANAGER',
-          },
+        await tx.departmentMembership.upsert({
+          where: { userId_departmentId: { userId: data.managerId, departmentId: dept.id } },
+          create: { userId: data.managerId, departmentId: dept.id, role: 'MANAGER' },
+          update: { role: 'MANAGER' },
+        });
+        await tx.user.updateMany({
+          where: { id: data.managerId, organizationId, departmentId: null },
+          data: { departmentId: dept.id },
         });
       }
 
@@ -55,7 +63,8 @@ export class DepartmentsService {
     return department;
   }
 
-  async assignManager(organizationId: string, departmentId: string, data: AssignManagerDto) {
+  async assignManager(authUser: AuthUser, departmentId: string, data: AssignManagerDto) {
+    const organizationId = authUser.organizationId;
     const department = await db.department.findFirst({
       where: {
         id: departmentId,
@@ -72,13 +81,36 @@ export class DepartmentsService {
         id: data.managerId,
         organizationId,
       },
+      include: { organization: { select: { primaryAdminId: true } } },
     });
 
     if (!managerUser) {
       throw new AppError('Specified manager does not exist in your organization.', 400);
     }
+    if (managerUser.organization.primaryAdminId === managerUser.id) {
+      throw new AppError('The primary Admin cannot be assigned a department Manager role.', 400);
+    }
+
+    const existingManagerDepartment = await db.department.findFirst({
+      where: { managerId: data.managerId, id: { not: departmentId } },
+      select: { id: true },
+    });
+    if (existingManagerDepartment) {
+      throw new AppError('This user is already the designated manager of another department.', 409);
+    }
 
     const updatedDepartment = await db.$transaction(async (tx) => {
+      if (department.managerId && department.managerId !== data.managerId) {
+        await tx.departmentMembership.updateMany({
+          where: {
+            userId: department.managerId,
+            departmentId,
+            role: 'MANAGER',
+          },
+          data: { role: 'EMPLOYEE' },
+        });
+      }
+
       const dept = await tx.department.update({
         where: { id: departmentId },
         data: {
@@ -96,12 +128,14 @@ export class DepartmentsService {
         },
       });
 
-      await tx.user.update({
-        where: { id: data.managerId },
-        data: {
-          departmentId: departmentId,
-          role: managerUser.role === 'EMPLOYEE' ? 'MANAGER' : managerUser.role,
-        },
+      await tx.departmentMembership.upsert({
+        where: { userId_departmentId: { userId: data.managerId, departmentId } },
+        create: { userId: data.managerId, departmentId, role: 'MANAGER' },
+        update: { role: 'MANAGER' },
+      });
+      await tx.user.updateMany({
+        where: { id: data.managerId, organizationId, departmentId: null },
+        data: { departmentId },
       });
 
       return dept;
@@ -110,10 +144,10 @@ export class DepartmentsService {
     return updatedDepartment;
   }
 
-  async findAll(organizationId: string, departmentId?: string | null) {
-    const whereClause: any = { organizationId };
-    if (departmentId !== undefined) {
-      whereClause.id = departmentId;
+  async findAll(authUser: AuthUser) {
+    const whereClause: any = { organizationId: authUser.organizationId };
+    if (authUser.role !== 'ADMIN') {
+      whereClause.id = { in: authUser.departmentMemberships.map((membership) => membership.departmentId) };
     }
 
     const departments = await db.department.findMany({
@@ -129,7 +163,7 @@ export class DepartmentsService {
         },
         _count: {
           select: {
-            members: true,
+            memberships: true,
           },
         },
       },
@@ -143,7 +177,7 @@ export class DepartmentsService {
       name: dept.name,
       organizationId: dept.organizationId,
       manager: dept.manager,
-      memberCount: dept._count.members,
+      memberCount: dept._count.memberships,
       createdAt: dept.createdAt,
       updatedAt: dept.updatedAt,
     }));

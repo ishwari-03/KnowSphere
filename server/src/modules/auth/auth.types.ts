@@ -1,4 +1,10 @@
-import { Role } from '@prisma/client';
+import { DepartmentRole, Role } from '@prisma/client';
+
+export interface UserDepartmentResponse {
+  id: string;
+  name: string;
+  role: DepartmentRole;
+}
 
 export interface RegisterDto {
   orgName: string;
@@ -17,10 +23,12 @@ export interface UserResponse {
   email: string;
   name: string;
   role: Role;
+  isPrimaryAdmin: boolean;
   organizationId: string;
   organizationName?: string;
   departmentId?: string | null;
   departmentName?: string | null;
+  departmentMemberships: UserDepartmentResponse[];
   mustChangePassword?: boolean;
 }
 

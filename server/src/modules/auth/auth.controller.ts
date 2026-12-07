@@ -39,7 +39,7 @@ export class AuthController {
         throw new AppError('Unauthorized.', 401);
       }
 
-      const user = await authService.getMe(req.user.userId);
+      const user = await authService.getMe(req.user.userId, req.user.departmentId);
       return res.status(200).json(user);
     } catch (error) {
       next(error);

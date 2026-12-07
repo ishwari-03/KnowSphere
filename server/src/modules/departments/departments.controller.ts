@@ -12,7 +12,7 @@ export class DepartmentsController {
         throw new AppError('Department name is required.', 400);
       }
 
-      const department = await departmentsService.create(organizationId, { name, managerId });
+      const department = await departmentsService.create(req.user!, { name, managerId });
       return res.status(201).json(department);
     } catch (error) {
       next(error);
@@ -21,7 +21,6 @@ export class DepartmentsController {
 
   async assignManager(req: Request, res: Response, next: NextFunction) {
     try {
-      const organizationId = req.user!.organizationId;
       const { id: departmentId } = req.params;
       const { managerId } = req.body;
 
@@ -29,7 +28,7 @@ export class DepartmentsController {
         throw new AppError('managerId is required.', 400);
       }
 
-      const department = await departmentsService.assignManager(organizationId, departmentId, { managerId });
+      const department = await departmentsService.assignManager(req.user!, departmentId, { managerId });
       return res.status(200).json(department);
     } catch (error) {
       next(error);
@@ -38,11 +37,7 @@ export class DepartmentsController {
 
   async list(req: Request, res: Response, next: NextFunction) {
     try {
-      const organizationId = req.user!.organizationId;
-      const userRole = req.user!.role;
-      const departmentId = userRole === 'MANAGER' ? req.user!.departmentId : undefined;
-
-      const departments = await departmentsService.findAll(organizationId, departmentId);
+      const departments = await departmentsService.findAll(req.user!);
       return res.status(200).json(departments);
     } catch (error) {
       next(error);

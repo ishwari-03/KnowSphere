@@ -23,6 +23,7 @@ import {
   Layers,
   Sparkles,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 
 interface Department {
@@ -66,7 +67,6 @@ export const DocumentLibrary: React.FC = () => {
   } | null>(null);
 
   const isAdmin = user?.role === 'ADMIN';
-  const isManager = user?.role === 'MANAGER';
 
   // Load departments list for filtering and upload scoping
   const fetchDepartments = useCallback(async () => {
@@ -85,7 +85,9 @@ export const DocumentLibrary: React.FC = () => {
       const params: any = { page, limit: 10 };
       if (search.trim()) params.search = search.trim();
       if (category) params.category = category;
-      if (departmentId) params.departmentId = departmentId;
+      if (isAdmin) {
+        if (departmentId) params.departmentId = departmentId;
+      }
       if (status) params.status = status;
 
       const res = await api.get('/documents', { params });
@@ -101,7 +103,7 @@ export const DocumentLibrary: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [page, search, category, departmentId, status]);
+  }, [page, search, category, departmentId, status, isAdmin, user?.departmentId]);
 
   useEffect(() => {
     fetchDepartments();
@@ -110,6 +112,12 @@ export const DocumentLibrary: React.FC = () => {
   useEffect(() => {
     fetchDocuments();
   }, [fetchDocuments]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setPage(1);
+    }
+  }, [isAdmin, user?.departmentId]);
 
   // Handle Processing & Text Chunking
   const handleProcess = async (doc: DocumentItem) => {
@@ -225,6 +233,40 @@ export const DocumentLibrary: React.FC = () => {
     }
   };
 
+  const handleRequestOrganizationShare = async (doc: DocumentItem) => {
+    try {
+      await api.post(`/documents/${doc.id}/share-request`);
+      setFeedback({
+        type: 'success',
+        message: `Organization-wide sharing requested for "${doc.title}".`,
+      });
+      fetchDocuments();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.message || 'Failed to request organization-wide sharing.',
+      });
+    }
+  };
+
+  const handleOrganizationShareDecision = async (doc: DocumentItem, approved: boolean) => {
+    try {
+      await api.patch(`/documents/${doc.id}/share-request`, { approved });
+      setFeedback({
+        type: 'success',
+        message: approved
+          ? `"${doc.title}" is now available organization-wide.`
+          : `Sharing request for "${doc.title}" was declined.`,
+      });
+      fetchDocuments();
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err.response?.data?.message || 'Failed to update the sharing request.',
+      });
+    }
+  };
+
   // Handle Delete permanently (Supabase storage file + PostgreSQL metadata)
   const handleDelete = async (doc: DocumentItem) => {
     try {
@@ -252,11 +294,41 @@ export const DocumentLibrary: React.FC = () => {
   // Check if current user has permission to manage (archive/delete) a doc
   const canManageDoc = (doc: DocumentItem): boolean => {
     if (!user) return false;
-    if (isAdmin) return true;
-    if (isManager && (doc.departmentId === user.departmentId || doc.uploaderId === user.id)) return true;
-    if (doc.uploaderId === user.id) return true;
-    return false;
+    if (user.isPrimaryAdmin) return true;
+    const membership = user.departmentMemberships.find(
+      (item) => item.id === doc.departmentId
+    );
+    if (doc.departmentId && !membership) return false;
+    return membership?.role === 'MANAGER' || doc.uploaderId === user.id;
   };
+
+  const canDeleteDoc = (doc: DocumentItem): boolean => {
+    if (!user) return false;
+    if (user.isPrimaryAdmin) return true;
+    return Boolean(
+      doc.departmentId &&
+      user.departmentMemberships.some(
+        (membership) => membership.id === doc.departmentId && membership.role === 'MANAGER'
+      )
+    );
+  };
+
+  const canProcessDoc = (doc: DocumentItem): boolean =>
+    Boolean(
+      user?.isPrimaryAdmin ||
+      user?.departmentMemberships.some(
+        (membership) => membership.id === doc.departmentId && membership.role === 'MANAGER'
+      )
+    );
+
+  const canRequestOrganizationShare = (doc: DocumentItem): boolean =>
+    Boolean(
+      doc.departmentId &&
+      !doc.organizationShareRequested &&
+      user?.departmentMemberships.some(
+        (membership) => membership.id === doc.departmentId && membership.role === 'MANAGER'
+      )
+    );
 
   const isDocx = (filename: string, mimeType?: string): boolean => {
     return filename.toLowerCase().endsWith('.docx') || Boolean(mimeType?.includes('wordprocessingml'));
@@ -611,7 +683,14 @@ export const DocumentLibrary: React.FC = () => {
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12.5px', color: 'var(--text-secondary)' }}>
                           <Building2 size={13} style={{ color: 'var(--text-muted)' }} />
-                          <span>{doc.departmentName || 'Org-wide'}</span>
+                          <span>
+                            {doc.departmentName || 'Org-wide'}
+                            {doc.organizationShareRequested && (
+                              <span style={{ display: 'block', fontSize: '10px', color: 'var(--warning-text)' }}>
+                                Org-wide share pending
+                              </span>
+                            )}
+                          </span>
                         </div>
                       </td>
 
@@ -656,27 +735,64 @@ export const DocumentLibrary: React.FC = () => {
                       {/* Actions */}
                       <td style={{ textAlign: 'right' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                          {doc.organizationShareRequested && isAdmin && (
+                            <>
+                              <button
+                                onClick={() => handleOrganizationShareDecision(doc, true)}
+                                className="btn-secondary"
+                                title="Approve organization-wide sharing"
+                                aria-label={`Approve organization-wide sharing for ${doc.title}`}
+                                style={{ padding: '5px 8px', height: '28px', color: 'var(--success-text)' }}
+                              >
+                                <CheckCircle size={13} />
+                              </button>
+                              <button
+                                onClick={() => handleOrganizationShareDecision(doc, false)}
+                                className="btn-secondary"
+                                title="Decline sharing request"
+                                aria-label={`Decline organization-wide sharing for ${doc.title}`}
+                                style={{ padding: '5px 8px', height: '28px', color: 'var(--error-text)' }}
+                              >
+                                <X size={13} />
+                              </button>
+                            </>
+                          )}
+
+                          {canRequestOrganizationShare(doc) && (
+                            <button
+                              onClick={() => handleRequestOrganizationShare(doc)}
+                              className="btn-secondary"
+                              title="Request organization-wide sharing"
+                              aria-label={`Request organization-wide sharing for ${doc.title}`}
+                              style={{ padding: '5px 8px', height: '28px', color: 'var(--brand)' }}
+                            >
+                              <Building2 size={13} />
+                            </button>
+                          )}
+
                           {/* Process / Reprocess Action */}
-                          <button
-                            onClick={() => handleProcess(doc)}
-                            className="btn-secondary"
-                            title={
-                              doc.chunkCount && doc.chunkCount > 0
-                                ? 'Reprocess and re-chunk document'
-                                : 'Extract text and generate chunks'
-                            }
-                            disabled={processingId === doc.id || doc.status === 'PROCESSING'}
-                            style={{
-                              padding: '5px 8px',
-                              height: '28px',
-                              color: 'var(--brand)',
-                            }}
-                          >
-                            <Sparkles
-                              size={13}
-                              className={processingId === doc.id ? 'animate-spin' : ''}
-                            />
-                          </button>
+                          {canProcessDoc(doc) && (
+                            <button
+                              onClick={() => handleProcess(doc)}
+                              className="btn-secondary"
+                              title={
+                                doc.chunkCount && doc.chunkCount > 0
+                                  ? 'Reprocess and re-chunk document'
+                                  : 'Extract text and generate chunks'
+                              }
+                              disabled={processingId === doc.id || doc.status === 'PROCESSING'}
+                              style={{
+                                padding: '5px 8px',
+                                height: '28px',
+                                color: 'var(--brand)',
+                              }}
+                            >
+                              <Sparkles
+                                size={13}
+                                className={processingId === doc.id ? 'animate-spin' : ''}
+                              />
+                            </button>
+                          )}
 
                           {/* View Chunks Modal */}
                           <button
@@ -733,7 +849,7 @@ export const DocumentLibrary: React.FC = () => {
                           )}
 
                           {/* Delete */}
-                          {canManageDoc(doc) && (
+                          {canDeleteDoc(doc) && (
                             <button
                               onClick={() => setConfirmAction({ type: 'delete', doc })}
                               className="btn-secondary"
@@ -795,11 +911,13 @@ export const DocumentLibrary: React.FC = () => {
         <DocumentUploadModal
           isOpen={isUploadOpen}
           onClose={() => setIsUploadOpen(false)}
-          onSuccess={() => {
+          onSuccess={(organizationShareRequested) => {
             fetchDocuments();
             setFeedback({
               type: 'success',
-              message: 'Document successfully uploaded and queued for processing.',
+              message: organizationShareRequested
+                ? 'Document uploaded and queued for processing. Organization-wide sharing is pending Admin approval.'
+                : 'Document successfully uploaded and queued for processing.',
             });
           }}
           departments={departments}
@@ -825,13 +943,15 @@ export const DocumentLibrary: React.FC = () => {
         <DocumentChunksModal
           documentId={selectedChunksDocId}
           onClose={() => setSelectedChunksDocId(null)}
-          onReprocess={() => {
-            const doc = documents.find((d) => d.id === selectedChunksDocId);
-            if (doc) {
-              setSelectedChunksDocId(null);
-              handleProcess(doc);
-            }
-          }}
+          onReprocess={(() => {
+            const doc = documents.find((item) => item.id === selectedChunksDocId);
+            return doc && canProcessDoc(doc)
+              ? () => {
+                  setSelectedChunksDocId(null);
+                  handleProcess(doc);
+                }
+              : undefined;
+          })()}
         />
       )}
 

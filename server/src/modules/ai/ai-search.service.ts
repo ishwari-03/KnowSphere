@@ -2,8 +2,11 @@ import { db } from '../../config/db';
 import { env } from '../../config/env';
 import { AuthUser } from '../../middleware/auth.middleware';
 import { AppError } from '../../middleware/error.middleware';
+import { canManageDepartment, getMembershipRole, isPrimaryAdmin } from '../../middleware/department-access';
 import { aiService } from './ai.service';
 import { GroundedSourceReference, RagAnswerResult } from './ai.types';
+import { knowledgeGapsService } from '../knowledge-gaps/knowledge-gaps.service';
+import { aiConversationsService } from './ai-conversations.service';
 
 export interface SearchOptions {
   query: string;
@@ -15,6 +18,7 @@ export interface SearchOptions {
 export interface AskOptions {
   question: string;
   departmentId?: string;
+  conversationId?: string;
 }
 
 export interface SemanticSearchResult {
@@ -37,27 +41,40 @@ export class AiSearchService {
     const limit = Math.min(options.limit ?? this.defaultLimit, 20);
     const threshold = options.threshold ?? this.defaultThreshold;
 
-    // Generate query embedding
-    const { embedding: queryVector, embeddingSpaceId } =
-      await aiService.generateEmbeddingWithProvider(options.query, 'query');
-    const vectorLiteral = `[${queryVector.join(',')}]`;
-
-    // Build multi-tenant department filter
+    // Restrict retrieval to the caller's memberships unless the caller is the primary Admin.
     let departmentFilter = '';
     const params: any[] = [authUser.organizationId, limit];
 
-    if (authUser.role !== 'ADMIN') {
-      if (authUser.departmentId) {
-        // Employee/Manager: see org-wide docs + their department docs
-        departmentFilter = `AND (dc."departmentId" IS NULL OR dc."departmentId" = $3)`;
-        params.push(authUser.departmentId);
-      } else {
-        departmentFilter = `AND dc."departmentId" IS NULL`;
-      }
+    if (options.departmentId === 'org-wide') {
+      departmentFilter = 'AND d."departmentId" IS NULL';
     } else if (options.departmentId) {
-      departmentFilter = `AND dc."departmentId" = $3`;
+      if (isPrimaryAdmin(authUser)) {
+        const department = await db.department.findFirst({
+          where: { id: options.departmentId, organizationId: authUser.organizationId },
+          select: { id: true },
+        });
+        if (!department) throw new AppError('Department not found in your organization.', 404);
+      } else {
+        const membershipRole = getMembershipRole(authUser, options.departmentId);
+        if (!membershipRole) throw new AppError('You are not a member of the requested department.', 403);
+      }
+      departmentFilter = `AND d."departmentId" = $3`;
       params.push(options.departmentId);
+    } else if (!isPrimaryAdmin(authUser)) {
+      const membershipIds = authUser.departmentMemberships.map((membership) => membership.departmentId);
+      if (membershipIds.length === 0) {
+        departmentFilter = 'AND d."departmentId" IS NULL';
+      } else {
+        const departmentParams = membershipIds.map((_id, index) => `$${index + 3}`);
+        departmentFilter =
+          `AND (d."departmentId" IS NULL OR d."departmentId" IN (${departmentParams.join(', ')}))`;
+        params.push(...membershipIds);
+      }
     }
+
+    const { embedding: queryVector, embeddingSpaceId } =
+      await aiService.generateEmbeddingWithProvider(options.query, 'query');
+    const vectorLiteral = `[${queryVector.join(',')}]`;
 
     let results: GroundedSourceReference[] = [];
 
@@ -86,6 +103,7 @@ export class AiSearchService {
         FROM document_chunks dc
         JOIN documents d ON d.id = dc."documentId"
         WHERE dc."organizationId" = $1
+          AND d."organizationId" = $1
           AND dc.embedding IS NOT NULL
           AND dc."embeddingProvider" = $${embeddingProviderParamIdx}
           AND d.status = 'PUBLISHED'
@@ -149,16 +167,35 @@ export class AiSearchService {
     const whereConditions: string[] = [`dc."organizationId" = $1`, `d.status = 'PUBLISHED'`];
     const params: any[] = [authUser.organizationId];
 
-    if (authUser.role !== 'ADMIN') {
-      if (authUser.departmentId) {
-        whereConditions.push(`(dc."departmentId" IS NULL OR dc."departmentId" = $${params.length + 1})`);
-        params.push(authUser.departmentId);
-      } else {
-        whereConditions.push(`dc."departmentId" IS NULL`);
-      }
+    if (departmentId === 'org-wide') {
+      whereConditions.push('d."departmentId" IS NULL');
     } else if (departmentId) {
-      whereConditions.push(`dc."departmentId" = $${params.length + 1}`);
+      if (isPrimaryAdmin(authUser)) {
+        const department = await db.department.findFirst({
+          where: { id: departmentId, organizationId: authUser.organizationId },
+          select: { id: true },
+        });
+        if (!department) throw new AppError('Department not found in your organization.', 404);
+      } else {
+        if (!getMembershipRole(authUser, departmentId)) {
+          throw new AppError('You are not a member of the requested department.', 403);
+        }
+      }
+      whereConditions.push(`d."departmentId" = $${params.length + 1}`);
       params.push(departmentId);
+    } else if (isPrimaryAdmin(authUser)) {
+      // The primary Admin can search all departments in the organization.
+    } else {
+      const membershipIds = authUser.departmentMemberships.map((membership) => membership.departmentId);
+      if (membershipIds.length === 0) {
+        whereConditions.push('d."departmentId" IS NULL');
+      } else {
+        const departmentParams = membershipIds.map((_id, index) => `$${params.length + index + 1}`);
+        whereConditions.push(
+          `(d."departmentId" IS NULL OR d."departmentId" IN (${departmentParams.join(', ')}))`
+        );
+        params.push(...membershipIds);
+      }
     }
 
     // Build ILIKE conditions for each keyword
@@ -184,7 +221,8 @@ export class AiSearchService {
         0.5 AS similarity
       FROM document_chunks dc
       JOIN documents d ON d.id = dc."documentId"
-      WHERE ${whereConditions.join(' AND ')}
+      WHERE d."organizationId" = $1
+        AND ${whereConditions.join(' AND ')}
       ORDER BY dc."chunkIndex" ASC
       LIMIT ${limitParam}`,
       ...params
@@ -206,7 +244,9 @@ export class AiSearchService {
   /**
    * RAG: Semantic search + AI-generated grounded answer.
    */
-  async askQuestion(authUser: AuthUser, options: AskOptions): Promise<RagAnswerResult> {
+  async askQuestion(authUser: AuthUser, options: AskOptions): Promise<RagAnswerResult & { conversationId: string }> {
+    await aiConversationsService.assertConversationAccess(authUser, options.conversationId);
+
     const searchResults = await this.semanticSearch(authUser, {
       query: options.question,
       limit: env.MAX_RETRIEVAL_CHUNKS,
@@ -227,13 +267,41 @@ export class AiSearchService {
             ? 'MEDIUM'
             : 'LOW';
 
-    return {
+    let unansweredQuestionId: string | undefined;
+    if (!hasSufficientEvidence || confidence === 'INSUFFICIENT') {
+      const unansweredQuestion = await knowledgeGapsService.recordUnansweredQuestion({
+        userId: authUser.userId,
+        organizationId: authUser.organizationId,
+        departmentId:
+          options.departmentId === 'org-wide'
+            ? null
+            : options.departmentId || authUser.departmentId || null,
+        question: options.question,
+        answer,
+        confidence,
+      });
+      unansweredQuestionId = unansweredQuestion?.id;
+    }
+
+    const result: RagAnswerResult = {
       answer,
       hasSufficientEvidence,
       sources: searchResults.results,
       confidence,
       provider,
     };
+    const conversationId = await aiConversationsService.saveTurn(authUser, {
+      conversationId: options.conversationId,
+      departmentId:
+        options.departmentId === 'org-wide'
+          ? null
+          : options.departmentId || authUser.departmentId || null,
+      question: options.question,
+      result,
+      unansweredQuestionId,
+    });
+
+    return { ...result, conversationId };
   }
 
   /**
@@ -248,6 +316,9 @@ export class AiSearchService {
     });
 
     if (!document) throw new AppError('Document not found in your organization.', 404);
+    if (!canManageDepartment(authUser, document.departmentId)) {
+      throw new AppError('Only the primary Admin or a Manager of this department can generate embeddings.', 403);
+    }
 
     const chunks = await db.documentChunk.findMany({
       where: { documentId },

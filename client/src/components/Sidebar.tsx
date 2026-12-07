@@ -78,6 +78,16 @@ export const Sidebar: React.FC<SidebarProps> = ({ activePage = 'overview', onNav
           Knowledge
         </button>
 
+        {isEmployee && (
+          <button
+            className={`sidebar-nav-item ${activePage === 'gaps' ? 'active' : ''}`}
+            onClick={() => navigate('gaps')}
+          >
+            <AlertCircle size={16} />
+            My Questions
+          </button>
+        )}
+
         <button
           className={`sidebar-nav-item ${activePage === 'documents' ? 'active' : ''}`}
           onClick={() => navigate('documents')}

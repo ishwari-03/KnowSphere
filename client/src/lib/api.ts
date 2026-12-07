@@ -13,6 +13,12 @@ api.interceptors.request.use(
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
+    if (!config.url?.startsWith('/auth/')) {
+      const departmentId = localStorage.getItem('knowsphere_department_id');
+      if (departmentId) {
+        config.headers['X-Department-Id'] = departmentId;
+      }
+    }
     return config;
   },
   (error) => Promise.reject(error)

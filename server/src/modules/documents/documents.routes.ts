@@ -92,6 +92,18 @@ router.patch(
   (req, res, next) => documentsController.archive(req, res, next)
 );
 
+router.post(
+  '/:id/share-request',
+  requireAuth,
+  (req, res, next) => documentsController.requestOrganizationShare(req, res, next)
+);
+
+router.patch(
+  '/:id/share-request',
+  requireAuth,
+  (req, res, next) => documentsController.decideOrganizationShare(req, res, next)
+);
+
 // Delete document (Supabase storage file + PostgreSQL metadata)
 router.delete(
   '/:id',

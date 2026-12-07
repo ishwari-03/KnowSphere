@@ -1,4 +1,4 @@
-import { PrismaClient, Role } from '@prisma/client';
+import { DepartmentRole, PrismaClient, Role } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
@@ -32,6 +32,10 @@ async function main() {
       organizationId: org.id,
       mustChangePassword: false,
     },
+  });
+  await prisma.organization.update({
+    where: { id: org.id },
+    data: { primaryAdminId: adminUser.id },
   });
 
   // 3. Departments & Associated Staff
@@ -83,7 +87,7 @@ async function main() {
         email: deptData.manager.email,
         name: deptData.manager.name,
         password: defaultPassword,
-        role: Role.MANAGER,
+        role: Role.EMPLOYEE,
         organizationId: org.id,
         departmentId: dept.id,
         mustChangePassword: false,
@@ -94,6 +98,13 @@ async function main() {
     await prisma.department.update({
       where: { id: dept.id },
       data: { managerId: managerUser.id },
+    });
+    await prisma.departmentMembership.create({
+      data: {
+        userId: managerUser.id,
+        departmentId: dept.id,
+        role: DepartmentRole.MANAGER,
+      },
     });
 
     // Create Employee User
@@ -106,6 +117,13 @@ async function main() {
         organizationId: org.id,
         departmentId: dept.id,
         mustChangePassword: false,
+      },
+    });
+    await prisma.departmentMembership.create({
+      data: {
+        userId: employeeUser.id,
+        departmentId: dept.id,
+        role: DepartmentRole.EMPLOYEE,
       },
     });
 

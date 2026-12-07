@@ -21,6 +21,7 @@ export const env = {
   LLM_MODEL: process.env.LLM_MODEL || 'gemini-3.5-flash-lite',
   VECTOR_DIMENSION: 768,
   SIMILARITY_THRESHOLD: parseFloat(process.env.SIMILARITY_THRESHOLD || '0.50'),
+  GAP_SIMILARITY_THRESHOLD: parseFloat(process.env.GAP_SIMILARITY_THRESHOLD || '0.70'),
   MAX_RETRIEVAL_CHUNKS: parseInt(process.env.MAX_RETRIEVAL_CHUNKS || '5', 10),
   SUPABASE_URL: process.env.SUPABASE_URL || '',
   SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || '',

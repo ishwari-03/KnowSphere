@@ -2,6 +2,7 @@ import { DocumentStatus } from '@prisma/client';
 import { db } from '../../config/db';
 import { AuthUser } from '../../middleware/auth.middleware';
 import { AppError } from '../../middleware/error.middleware';
+import { canAccessDepartment, canManageDepartment } from '../../middleware/department-access';
 import { downloadFromSupabase } from '../../config/supabase';
 import { textExtractorService } from './text-extractor.service';
 import { textChunkerService, ChunkingOptions } from './text-chunker.service';
@@ -33,6 +34,36 @@ export class DocumentProcessorService {
     documentId: string,
     options?: ChunkingOptions
   ): Promise<ProcessingSummary> {
+    return this.processDocumentInternal(authUser, documentId, options, false);
+  }
+
+  async processNewlyUploadedDocument(
+    authUser: AuthUser,
+    documentId: string
+  ): Promise<ProcessingSummary> {
+    const newDocument = await db.document.findFirst({
+      where: {
+        id: documentId,
+        organizationId: authUser.organizationId,
+        uploaderId: authUser.userId,
+        chunkCount: 0,
+        processedAt: null,
+        status: DocumentStatus.PUBLISHED,
+      },
+      select: { id: true },
+    });
+    if (!newDocument) {
+      throw new AppError('Only a newly uploaded document can use automatic processing.', 403);
+    }
+    return this.processDocumentInternal(authUser, documentId, undefined, true);
+  }
+
+  private async processDocumentInternal(
+    authUser: AuthUser,
+    documentId: string,
+    options: ChunkingOptions | undefined,
+    initialUploadProcessing: boolean
+  ): Promise<ProcessingSummary> {
     // 1. Fetch document metadata with multi-tenant check
     const document = await db.document.findFirst({
       where: {
@@ -45,14 +76,11 @@ export class DocumentProcessorService {
       throw new AppError('Document not found in your organization.', 404);
     }
 
-    // Role-based department check
-    if (document.departmentId !== null && authUser.role !== 'ADMIN') {
-      if (document.departmentId !== authUser.departmentId) {
-        throw new AppError(
-          'You do not have permission to process documents from this department.',
-          403
-        );
-      }
+    if (!canAccessDepartment(authUser, document.departmentId)) {
+      throw new AppError('You do not have permission to process documents from this department.', 403);
+    }
+    if (!canManageDepartment(authUser, document.departmentId) && !initialUploadProcessing) {
+      throw new AppError('Only the primary Admin or a Manager of this department can reprocess documents.', 403);
     }
 
     if (document.status === DocumentStatus.ARCHIVED) {
@@ -267,14 +295,8 @@ export class DocumentProcessorService {
       throw new AppError('Document not found in your organization.', 404);
     }
 
-    // Role-based department access check
-    if (document.departmentId !== null && authUser.role !== 'ADMIN') {
-      if (document.departmentId !== authUser.departmentId) {
-        throw new AppError(
-          'You do not have permission to access chunks from this department.',
-          403
-        );
-      }
+    if (!canAccessDepartment(authUser, document.departmentId)) {
+      throw new AppError('You do not have permission to access chunks from this department.', 403);
     }
 
     const chunks = await db.documentChunk.findMany({
@@ -327,14 +349,8 @@ export class DocumentProcessorService {
       throw new AppError('Document not found in your organization.', 404);
     }
 
-    // Role-based department check
-    if (document.departmentId !== null && authUser.role !== 'ADMIN') {
-      if (document.departmentId !== authUser.departmentId) {
-        throw new AppError(
-          'You do not have permission to view processing status for this department.',
-          403
-        );
-      }
+    if (!canAccessDepartment(authUser, document.departmentId)) {
+      throw new AppError('You do not have permission to view processing status for this department.', 403);
     }
 
     const readableStatus =

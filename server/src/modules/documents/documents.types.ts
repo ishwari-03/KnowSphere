@@ -6,6 +6,7 @@ export interface UploadDocumentDto {
   description?: string;
   category?: DocumentCategory;
   departmentId?: string | null;
+  requestOrganizationShare?: boolean;
 }
 
 export interface UpdateDocumentDto {
@@ -40,6 +41,7 @@ export interface DocumentResponse {
   status: DocumentStatus;
   organizationId: string;
   departmentId: string | null;
+  organizationShareRequested: boolean;
   departmentName?: string | null;
   uploaderId: string;
   uploadedBy: string; // Alias for uploaderId

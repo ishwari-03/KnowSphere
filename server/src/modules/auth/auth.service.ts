@@ -6,6 +6,43 @@ import { AppError } from '../../middleware/error.middleware';
 import { RegisterDto, LoginDto, AuthResponse, UserResponse, ChangePasswordDto } from './auth.types';
 
 export class AuthService {
+  private createToken(userId: string): string {
+    return jwt.sign({ userId }, env.JWT_SECRET, { expiresIn: '7d' });
+  }
+
+  private formatUserResponse(
+    user: any,
+    isPrimaryAdmin: boolean,
+    selectedDepartmentId?: string | null
+  ): UserResponse {
+    const memberships = user.departmentMemberships
+      .filter((membership: any) => membership.department.organizationId === user.organizationId)
+      .map((membership: any) => ({
+        id: membership.department.id,
+        name: membership.department.name,
+        role: membership.role,
+      }));
+    const activeMembership = memberships.find(
+      (membership: any) => membership.id === selectedDepartmentId
+    ) || memberships[0];
+
+    return {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: isPrimaryAdmin ? 'ADMIN' : activeMembership?.role || 'EMPLOYEE',
+      isPrimaryAdmin,
+      organizationId: user.organizationId,
+      organizationName: user.organization.name,
+      departmentId: isPrimaryAdmin ? selectedDepartmentId || null : activeMembership?.id || null,
+      departmentName: isPrimaryAdmin
+        ? user.organization.departments?.find((department: any) => department.id === selectedDepartmentId)?.name || null
+        : activeMembership?.name || null,
+      departmentMemberships: memberships,
+      mustChangePassword: user.mustChangePassword,
+    };
+  }
+
   async register(data: RegisterDto): Promise<AuthResponse> {
     const existingUser = await db.user.findUnique({
       where: { email: data.email },
@@ -35,32 +72,20 @@ export class AuthService {
         },
       });
 
-      return { organization: org, user: adminUser };
+      const organizationWithPrimaryAdmin = await tx.organization.update({
+        where: { id: org.id },
+        data: { primaryAdminId: adminUser.id },
+      });
+
+      return { organization: organizationWithPrimaryAdmin, user: adminUser };
     });
 
-    const token = jwt.sign(
-      {
-        userId: user.id,
-        organizationId: organization.id,
-        role: user.role,
-        departmentId: null,
-      },
-      env.JWT_SECRET,
-      { expiresIn: '7d' }
+    const token = this.createToken(user.id);
+    const userResponse = this.formatUserResponse(
+      { ...user, organization, departmentMemberships: [] },
+      true,
+      null
     );
-
-    const userResponse: UserResponse = {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      organizationId: organization.id,
-      organizationName: organization.name,
-      departmentId: null,
-      departmentName: null,
-      mustChangePassword: user.mustChangePassword,
-    };
-
     return { token, user: userResponse };
   }
 
@@ -69,7 +94,10 @@ export class AuthService {
       where: { email: data.email },
       include: {
         organization: true,
-        department: true,
+        departmentMemberships: {
+          include: { department: true },
+          orderBy: { departmentId: 'asc' },
+        },
       },
     });
 
@@ -82,38 +110,23 @@ export class AuthService {
       throw new AppError('Invalid email or password credentials.', 401);
     }
 
-    const token = jwt.sign(
-      {
-        userId: user.id,
-        organizationId: user.organizationId,
-        role: user.role,
-        departmentId: user.departmentId,
-      },
-      env.JWT_SECRET,
-      { expiresIn: '7d' }
+    const token = this.createToken(user.id);
+    const userResponse = this.formatUserResponse(
+      user,
+      user.organization.primaryAdminId === user.id
     );
-
-    const userResponse: UserResponse = {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      organizationId: user.organizationId,
-      organizationName: user.organization.name,
-      departmentId: user.departmentId,
-      departmentName: user.department?.name || null,
-      mustChangePassword: user.mustChangePassword,
-    };
-
     return { token, user: userResponse };
   }
 
-  async getMe(userId: string): Promise<UserResponse> {
+  async getMe(userId: string, selectedDepartmentId?: string | null): Promise<UserResponse> {
     const user = await db.user.findUnique({
       where: { id: userId },
       include: {
         organization: true,
-        department: true,
+        departmentMemberships: {
+          include: { department: true },
+          orderBy: { departmentId: 'asc' },
+        },
       },
     });
 
@@ -121,17 +134,11 @@ export class AuthService {
       throw new AppError('User not found.', 404);
     }
 
-    return {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      organizationId: user.organizationId,
-      organizationName: user.organization.name,
-      departmentId: user.departmentId,
-      departmentName: user.department?.name || null,
-      mustChangePassword: user.mustChangePassword,
-    };
+    return this.formatUserResponse(
+      user,
+      user.organization.primaryAdminId === user.id,
+      selectedDepartmentId
+    );
   }
 
   async changePassword(userId: string, data: ChangePasswordDto): Promise<void> {

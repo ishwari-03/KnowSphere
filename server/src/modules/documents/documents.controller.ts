@@ -10,18 +10,26 @@ export class DocumentsController {
         throw new AppError('Unauthorized.', 401);
       }
 
-      const { title, name, description, category, departmentId } = req.body;
+      const { title, name, description, category, departmentId, requestOrganizationShare } = req.body;
+      if (
+        requestOrganizationShare !== undefined &&
+        requestOrganizationShare !== 'true' &&
+        requestOrganizationShare !== 'false'
+      ) {
+        throw new AppError('requestOrganizationShare must be true or false.', 400);
+      }
       const document = await documentsService.upload(req.user, req.file, {
         title,
         name,
         description,
         category,
         departmentId,
+        requestOrganizationShare: requestOrganizationShare === 'true',
       });
 
       // Automatically trigger initial document processing and chunking
       try {
-        await documentProcessorService.processDocument(req.user, document.id);
+        await documentProcessorService.processNewlyUploadedDocument(req.user, document.id);
         // Refresh document with updated chunkCount and status
         const updated = await documentsService.findById(req.user, document.id);
         return res.status(201).json(updated);
@@ -233,6 +241,39 @@ export class DocumentsController {
 
       const archived = await documentsService.archive(req.user, req.params.id);
       return res.status(200).json(archived);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async requestOrganizationShare(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        throw new AppError('Unauthorized.', 401);
+      }
+
+      const document = await documentsService.requestOrganizationShare(req.user, req.params.id);
+      return res.status(200).json(document);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async decideOrganizationShare(req: Request, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        throw new AppError('Unauthorized.', 401);
+      }
+      if (typeof req.body?.approved !== 'boolean') {
+        throw new AppError('approved must be a boolean.', 400);
+      }
+
+      const document = await documentsService.decideOrganizationShare(
+        req.user,
+        req.params.id,
+        req.body.approved
+      );
+      return res.status(200).json(document);
     } catch (error) {
       next(error);
     }

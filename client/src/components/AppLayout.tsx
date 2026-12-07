@@ -22,7 +22,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   onNavigate,
   fullHeight = false,
 }) => {
-  const { user } = useAuth();
+  const { user, switchDepartment } = useAuth();
 
   if (!user) return null;
 
@@ -59,6 +59,43 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            {!user.isPrimaryAdmin && user.departmentMemberships.length > 1 && (
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '4px 8px',
+                  border: '1px solid var(--border)',
+                  borderRadius: '6px',
+                  backgroundColor: 'var(--bg-page)',
+                  color: 'var(--text-secondary)',
+                  fontSize: '12px',
+                }}
+              >
+                <Building2 size={13} style={{ color: 'var(--brand)' }} />
+                <select
+                  aria-label="Active department"
+                  value={user.departmentId || ''}
+                  onChange={(event) => switchDepartment(event.target.value)}
+                  style={{
+                    border: 'none',
+                    outline: 'none',
+                    background: 'transparent',
+                    color: 'var(--text-primary)',
+                    font: 'inherit',
+                    maxWidth: '180px',
+                  }}
+                >
+                  {user.departmentMemberships.map((membership) => (
+                    <option key={membership.id} value={membership.id}>
+                      {membership.name} · {membership.role === 'MANAGER' ? 'Manager' : 'Employee'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
             {/* Org chip */}
             <div style={{
               display: 'flex',

@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { AppLayout } from '../components/AppLayout';
 import { DocumentLibrary } from '../components/documents/DocumentLibrary';
 import { AiAssistant } from '../components/AiAssistant';
+import { KnowledgeGapsView } from '../components/knowledge-gaps/KnowledgeGapsView';
 import {
   Users,
   Building2,
@@ -35,6 +36,12 @@ interface UserItem {
   email: string;
   role: string;
   departmentName?: string | null;
+  isPrimaryAdmin?: boolean;
+  departmentMemberships: Array<{
+    departmentId: string;
+    departmentName: string;
+    role: 'MANAGER' | 'EMPLOYEE';
+  }>;
 }
 
 interface DashboardAiSource {
@@ -145,6 +152,7 @@ export const Home: React.FC = () => {
   const [activePage, setActivePage] = useState('overview');
   const [departments, setDepartments] = useState<Department[]>([]);
   const [usersList, setUsersList] = useState<UserItem[]>([]);
+  const [gapCount, setGapCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -153,8 +161,13 @@ export const Home: React.FC = () => {
   const [inviteName, setInviteName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [invitePassword, setInvitePassword] = useState('');
-  const [inviteRole, setInviteRole] = useState<'ADMIN' | 'MANAGER' | 'EMPLOYEE'>('EMPLOYEE');
-  const [inviteDeptId, setInviteDeptId] = useState('');
+  const [inviteMemberships, setInviteMemberships] = useState<Array<{
+    departmentId: string;
+    role: 'MANAGER' | 'EMPLOYEE';
+  }>>([{ departmentId: '', role: 'EMPLOYEE' }]);
+  const [membershipUserId, setMembershipUserId] = useState<string | null>(null);
+  const [newMembershipDepartmentId, setNewMembershipDepartmentId] = useState('');
+  const [newMembershipRole, setNewMembershipRole] = useState<'MANAGER' | 'EMPLOYEE'>('EMPLOYEE');
 
   // Add Department modal state
   const [showDeptModal, setShowDeptModal] = useState(false);
@@ -194,6 +207,15 @@ export const Home: React.FC = () => {
       ]);
       setDepartments(deptsRes.data);
       setUsersList(usersRes.data);
+
+      if (user?.role === 'ADMIN' || user?.role === 'MANAGER') {
+        try {
+          const gapRes = await api.get('/knowledge-gaps/analytics');
+          setGapCount(gapRes.data.totalGaps || 0);
+        } catch {
+          // Non-critical metric fetch
+        }
+      }
     } catch (err) {
       console.error('Failed to load data:', err);
     } finally {
@@ -203,7 +225,7 @@ export const Home: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [user?.departmentId, user?.role]);
 
   const handleCreateDept = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -222,21 +244,60 @@ export const Home: React.FC = () => {
   const handleInviteUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const memberships = user?.role === 'MANAGER'
+        ? [{ departmentId: user.departmentId || '', role: 'EMPLOYEE' as const }]
+        : inviteMemberships.filter((membership) => membership.departmentId);
       await api.post('/users/invite', {
         name: inviteName,
         email: inviteEmail,
         password: invitePassword,
-        role: inviteRole,
-        departmentId: inviteDeptId || undefined,
+        role: memberships[0]?.role || 'EMPLOYEE',
+        memberships,
       });
       setFeedback({ type: 'success', text: `${inviteName} has been added to KnowSphere.` });
       setInviteName(''); setInviteEmail(''); setInvitePassword('');
+      setInviteMemberships([{ departmentId: '', role: 'EMPLOYEE' }]);
       setShowInviteModal(false);
       fetchData();
       refetchUser();
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.response?.data?.message || 'Failed to invite user.' });
       setShowInviteModal(false);
+    }
+  };
+
+  const handleAddMembership = async () => {
+    if (!membershipUserId || !newMembershipDepartmentId) return;
+    try {
+      await api.post(`/users/${membershipUserId}/departments`, {
+        departmentId: newMembershipDepartmentId,
+        role: newMembershipRole,
+      });
+      setNewMembershipDepartmentId('');
+      setFeedback({ type: 'success', text: 'Department membership added.' });
+      await fetchData();
+    } catch (error: any) {
+      setFeedback({ type: 'error', text: error.response?.data?.message || 'Could not add membership.' });
+    }
+  };
+
+  const handleChangeMembershipRole = async (userId: string, departmentId: string, role: 'MANAGER' | 'EMPLOYEE') => {
+    try {
+      await api.patch(`/users/${userId}/departments/${departmentId}`, { role });
+      setFeedback({ type: 'success', text: 'Department role updated.' });
+      await fetchData();
+    } catch (error: any) {
+      setFeedback({ type: 'error', text: error.response?.data?.message || 'Could not update department role.' });
+    }
+  };
+
+  const handleRemoveMembership = async (userId: string, departmentId: string) => {
+    try {
+      await api.delete(`/users/${userId}/departments/${departmentId}`);
+      setFeedback({ type: 'success', text: 'Department membership removed.' });
+      await fetchData();
+    } catch (error: any) {
+      setFeedback({ type: 'error', text: error.response?.data?.message || 'Could not remove membership.' });
     }
   };
 
@@ -252,7 +313,9 @@ export const Home: React.FC = () => {
   );
 
   const adminCount = usersList.filter(u => u.role === 'ADMIN').length;
-  const managerCount = usersList.filter(u => u.role === 'MANAGER').length;
+  const managerCount = usersList.filter(u =>
+    u.departmentMemberships.some((membership) => membership.role === 'MANAGER')
+  ).length;
 
   const pageTitles: Record<string, string> = {
     overview: 'Overview',
@@ -269,7 +332,7 @@ export const Home: React.FC = () => {
 
   // ─── ADMIN DASHBOARD ────────────────────────────────────────────────────────
 
-  const AdminOverview = () => (
+  const renderAdminOverview = () => (
     <div className="page-enter">
       <FeedbackBanner msg={feedback} onDismiss={() => setFeedback(null)} />
 
@@ -314,14 +377,14 @@ export const Home: React.FC = () => {
               { label: 'Published', value: 0, color: 'var(--success-text)', bg: 'var(--success-bg)' },
               { label: 'Pending Review', value: 0, color: 'var(--warning-text)', bg: 'var(--warning-bg)' },
               { label: 'Flagged', value: 0, color: 'var(--error-text)', bg: 'var(--error-bg)' },
-              { label: 'Knowledge Gaps', value: 0, color: 'var(--info-text)', bg: 'var(--info-bg)' },
-            ].map(item => (
+              { label: 'Knowledge Gaps', value: gapCount, color: 'var(--info-text)', bg: 'var(--info-bg)' },
+            ].map((item, idx, arr) => (
               <div key={item.label} style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '10px 0',
-                borderBottom: '1px solid var(--border)',
+                padding: idx === arr.length - 1 ? '10px 0 0' : '10px 0',
+                borderBottom: idx === arr.length - 1 ? 'none' : '1px solid var(--border)',
               }}>
                 <span style={{ fontSize: '13.5px', color: 'var(--text-secondary)' }}>{item.label}</span>
                 <span style={{
@@ -336,15 +399,6 @@ export const Home: React.FC = () => {
                 }}>{item.value}</span>
               </div>
             ))}
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '10px 0 0',
-            }}>
-              <span style={{ fontSize: '13.5px', color: 'var(--text-secondary)' }}>Knowledge Gaps</span>
-              <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--info-text)', backgroundColor: 'var(--info-bg)', padding: '2px 10px', borderRadius: '4px' }}>0</span>
-            </div>
           </div>
         </div>
 
@@ -421,8 +475,8 @@ export const Home: React.FC = () => {
               <tr>
                 <th>Name</th>
                 <th>Email</th>
-                <th>Role</th>
-                <th>Department</th>
+                <th>Department roles</th>
+                <th>Memberships</th>
               </tr>
             </thead>
             <tbody>
@@ -460,8 +514,33 @@ export const Home: React.FC = () => {
                       </div>
                     </td>
                     <td style={{ color: 'var(--text-secondary)' }}>{member.email}</td>
-                    <td><RoleBadge role={member.role} /></td>
-                    <td style={{ color: 'var(--text-secondary)' }}>{member.departmentName || '—'}</td>
+                    <td>
+                      {member.isPrimaryAdmin ? (
+                        <span className="badge badge-admin">Primary Admin</span>
+                      ) : member.departmentMemberships.length > 0 ? (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {member.departmentMemberships.map((membership) => (
+                            <span key={membership.departmentId} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                              <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>{membership.departmentName}</span>
+                              <RoleBadge role={membership.role} />
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>No department membership</span>
+                      )}
+                    </td>
+                    <td>
+                      {isAdmin && !member.isPrimaryAdmin && (
+                        <button
+                          className="btn-secondary"
+                          style={{ padding: '4px 8px', fontSize: '12px' }}
+                          onClick={() => setMembershipUserId(member.id)}
+                        >
+                          Manage
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))
               )}
@@ -474,7 +553,7 @@ export const Home: React.FC = () => {
 
   // ─── MANAGER DASHBOARD ───────────────────────────────────────────────────────
 
-  const ManagerOverview = () => (
+  const renderManagerOverview = () => (
     <div className="page-enter">
       <FeedbackBanner msg={feedback} onDismiss={() => setFeedback(null)} />
 
@@ -498,7 +577,7 @@ export const Home: React.FC = () => {
         <Metric label="Team Members" value={usersList.length} sub="In your department" />
         <Metric label="Knowledge Items" value={0} sub="Published" />
         <Metric label="Pending Reviews" value={0} sub="Awaiting approval" />
-        <Metric label="Knowledge Gaps" value={0} sub="Identified gaps" />
+        <Metric label="Knowledge Gaps" value={gapCount} sub="Identified gaps" />
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
@@ -592,7 +671,7 @@ export const Home: React.FC = () => {
 
   // ─── EMPLOYEE DASHBOARD ──────────────────────────────────────────────────────
 
-  const EmployeeOverview = () => (
+  const renderEmployeeOverview = () => (
     <div className="page-enter">
       <div className="page-header">
         <h1 className="page-title">{getGreeting()}, {user.name.split(' ')[0]}.</h1>
@@ -787,7 +866,7 @@ export const Home: React.FC = () => {
 
   // ─── Generic placeholder pages ───────────────────────────────────────────────
 
-  const PlaceholderPage: React.FC<{ title: string; desc: string; icon: React.ReactNode }> = ({ title, desc, icon }) => (
+  const renderPlaceholderPage = ({ title, desc, icon }: { title: string; desc: string; icon: React.ReactNode }) => (
     <div className="page-enter">
       <div className="page-header">
         <h1 className="page-title">{title}</h1>
@@ -803,9 +882,9 @@ export const Home: React.FC = () => {
 
   const renderPage = () => {
     if (activePage === 'overview') {
-      if (isAdmin) return <AdminOverview />;
-      if (isManager) return <ManagerOverview />;
-      return <EmployeeOverview />;
+      if (isAdmin) return renderAdminOverview();
+      if (isManager) return renderManagerOverview();
+      return renderEmployeeOverview();
     }
     if (activePage === 'members') return (
       <div className="page-enter">
@@ -931,26 +1010,30 @@ export const Home: React.FC = () => {
     );
 
     if (activePage === 'assistant') return <AiAssistant />;
-    if (activePage === 'knowledge') return <PlaceholderPage title="Knowledge Base" desc="Browse and search all published knowledge across your organization." icon={<BookOpen size={32} />} />;
+    if (activePage === 'knowledge') return renderPlaceholderPage({ title: 'Knowledge Base', desc: 'Browse and search all published knowledge across your organization.', icon: <BookOpen size={32} /> });
     if (activePage === 'documents') return <DocumentLibrary />;
-    if (activePage === 'reviews') return <PlaceholderPage title="Pending Reviews" desc="Review and approve knowledge submissions from your team." icon={<ClipboardList size={32} />} />;
-    if (activePage === 'experts') return <PlaceholderPage title="Expert Directory" desc="Find subject-matter experts across your organization." icon={<Users size={32} />} />;
-    if (activePage === 'gaps') return <PlaceholderPage title="Knowledge Gaps" desc="Identified areas where documentation is missing or insufficient." icon={<AlertCircle size={32} />} />;
-    if (activePage === 'settings') return <PlaceholderPage title="Settings" desc="Manage your account and organizational settings." icon={<Building2 size={32} />} />;
+    if (activePage === 'reviews') return renderPlaceholderPage({ title: 'Pending Reviews', desc: 'Review and approve knowledge submissions from your team.', icon: <ClipboardList size={32} /> });
+    if (activePage === 'experts') return renderPlaceholderPage({ title: 'Expert Directory', desc: 'Find subject-matter experts across your organization.', icon: <Users size={32} /> });
+    if (activePage === 'gaps') return <KnowledgeGapsView />;
+    if (activePage === 'settings') return renderPlaceholderPage({ title: 'Settings', desc: 'Manage your account and organizational settings.', icon: <Building2 size={32} /> });
 
     // Fallback to overview
-    if (isAdmin) return <AdminOverview />;
-    if (isManager) return <ManagerOverview />;
-    return <EmployeeOverview />;
+    if (isAdmin) return renderAdminOverview();
+    if (isManager) return renderManagerOverview();
+    return renderEmployeeOverview();
   };
 
   return (
     <AppLayout
       activePage={activePage}
-      pageTitle={pageTitles[activePage] || 'Overview'}
+      pageTitle={
+        activePage === 'gaps' && isEmployee
+          ? 'My Questions'
+          : pageTitles[activePage] || 'Overview'
+      }
       onNavigate={setActivePage}
     >
-      {renderPage()}
+      <React.Fragment key={activePage}>{renderPage()}</React.Fragment>
 
       {/* ─── Modal: Invite User ──────────────────────────────────────────────── */}
       {showInviteModal && (
@@ -1001,26 +1084,73 @@ export const Home: React.FC = () => {
                 </div>
 
                 {isAdmin && (
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                    <div>
-                      <label className="ks-label" htmlFor="inv-role">Role</label>
-                      <select id="inv-role" className="ks-select"
-                        value={inviteRole} onChange={e => setInviteRole(e.target.value as any)}>
-                        <option value="EMPLOYEE">Employee</option>
-                        <option value="MANAGER">Manager</option>
-                        <option value="ADMIN">Admin</option>
-                      </select>
+                  <div>
+                    <label className="ks-label">Department memberships</label>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {inviteMemberships.map((membership, index) => (
+                        <div key={index} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: '8px' }}>
+                          <select
+                            className="ks-select"
+                            aria-label={`Department membership ${index + 1}`}
+                            value={membership.departmentId}
+                            onChange={(event) => setInviteMemberships((current) =>
+                              current.map((item, itemIndex) =>
+                                itemIndex === index ? { ...item, departmentId: event.target.value } : item
+                              )
+                            )}
+                          >
+                            <option value="">No department</option>
+                            {departments
+                              .filter((department) =>
+                                !inviteMemberships.some(
+                                  (item, itemIndex) => itemIndex !== index && item.departmentId === department.id
+                                )
+                              )
+                              .map((department) => (
+                                <option key={department.id} value={department.id}>{department.name}</option>
+                              ))}
+                          </select>
+                          <select
+                            className="ks-select"
+                            aria-label={`Role in department ${index + 1}`}
+                            value={membership.role}
+                            onChange={(event) => setInviteMemberships((current) =>
+                              current.map((item, itemIndex) =>
+                                itemIndex === index
+                                  ? { ...item, role: event.target.value as 'MANAGER' | 'EMPLOYEE' }
+                                  : item
+                              )
+                            )}
+                          >
+                            <option value="EMPLOYEE">Employee</option>
+                            <option value="MANAGER">Manager</option>
+                          </select>
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            aria-label={`Remove department membership ${index + 1}`}
+                            disabled={inviteMemberships.length === 1}
+                            onClick={() => setInviteMemberships((current) =>
+                              current.filter((_item, itemIndex) => itemIndex !== index)
+                            )}
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      ))}
                     </div>
-                    <div>
-                      <label className="ks-label" htmlFor="inv-dept">Department</label>
-                      <select id="inv-dept" className="ks-select"
-                        value={inviteDeptId} onChange={e => setInviteDeptId(e.target.value)}>
-                        <option value="">None / Unassigned</option>
-                        {departments.map(d => (
-                          <option key={d.id} value={d.id}>{d.name}</option>
-                        ))}
-                      </select>
-                    </div>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ marginTop: '8px', padding: '5px 9px', fontSize: '12px' }}
+                      disabled={inviteMemberships.length >= 20 || departments.length <= inviteMemberships.length}
+                      onClick={() => setInviteMemberships((current) => [
+                        ...current,
+                        { departmentId: '', role: 'EMPLOYEE' },
+                      ])}
+                    >
+                      <Plus size={12} /> Add department
+                    </button>
                   </div>
                 )}
               </div>
@@ -1034,6 +1164,93 @@ export const Home: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {membershipUserId && (
+        <div className="modal-overlay" onClick={() => setMembershipUserId(null)}>
+          <div className="modal-panel" style={{ maxWidth: '560px' }} onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <span className="modal-title">Department memberships</span>
+              <button
+                type="button"
+                onClick={() => setMembershipUserId(null)}
+                aria-label="Close department memberships"
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '13px' }}>
+                {usersList.find((member) => member.id === membershipUserId)?.name}
+              </p>
+              {(usersList.find((member) => member.id === membershipUserId)?.departmentMemberships || []).map((membership) => (
+                <div key={membership.departmentId} style={{ display: 'grid', gridTemplateColumns: '1fr 150px auto', gap: '8px', alignItems: 'center' }}>
+                  <span style={{ fontSize: '13px', color: 'var(--text-primary)' }}>{membership.departmentName}</span>
+                  <select
+                    className="ks-select"
+                    aria-label={`Role in ${membership.departmentName}`}
+                    value={membership.role}
+                    onChange={(event) => handleChangeMembershipRole(
+                      membershipUserId,
+                      membership.departmentId,
+                      event.target.value as 'MANAGER' | 'EMPLOYEE'
+                    )}
+                  >
+                    <option value="EMPLOYEE">Employee</option>
+                    <option value="MANAGER">Manager</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    aria-label={`Remove ${membership.departmentName} membership`}
+                    onClick={() => handleRemoveMembership(membershipUserId, membership.departmentId)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              ))}
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: '14px', display: 'grid', gridTemplateColumns: '1fr 150px auto', gap: '8px' }}>
+                <select
+                  className="ks-select"
+                  aria-label="Add department"
+                  value={newMembershipDepartmentId}
+                  onChange={(event) => setNewMembershipDepartmentId(event.target.value)}
+                >
+                  <option value="">Select department</option>
+                  {departments
+                    .filter((department) =>
+                      !usersList.find((member) => member.id === membershipUserId)
+                        ?.departmentMemberships.some((membership) => membership.departmentId === department.id)
+                    )
+                    .map((department) => (
+                      <option key={department.id} value={department.id}>{department.name}</option>
+                    ))}
+                </select>
+                <select
+                  className="ks-select"
+                  aria-label="Role in new department"
+                  value={newMembershipRole}
+                  onChange={(event) => setNewMembershipRole(event.target.value as 'MANAGER' | 'EMPLOYEE')}
+                >
+                  <option value="EMPLOYEE">Employee</option>
+                  <option value="MANAGER">Manager</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={!newMembershipDepartmentId}
+                  onClick={handleAddMembership}
+                >
+                  <Plus size={13} /> Add
+                </button>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn-secondary" onClick={() => setMembershipUserId(null)}>Done</button>
+            </div>
           </div>
         </div>
       )}
