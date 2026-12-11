@@ -357,26 +357,6 @@ VITE_API_URL=http://localhost:5000
 
 ---
 
-## Current Development Status
-
-KnowSphere is an ongoing collaborative development project.
-
-| Module | Status |
-| --- | --- |
-| Role-based dashboards and access control | Implemented |
-| Document upload and storage integration | Implemented / In progress |
-| Document text extraction and chunking | Implemented |
-| AI embedding providers | Implemented |
-| Gemini/OpenAI provider fallback | Implemented |
-| Semantic and keyword search | Implemented |
-| Permission-aware retrieval | Implemented |
-| AI Knowledge Assistant | Implemented |
-| Source citations | Implemented |
-| Employee quick-ask assistant | Implemented |
-
-> Update these statuses as development progresses and verify each integration before marking it complete.
-
----
 
 ## Future Scope
 
